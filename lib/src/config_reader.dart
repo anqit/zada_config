@@ -1,0 +1,222 @@
+part of 'config.dart';
+
+final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor) _read) {
+  const factory ConfigReader(ConfigResult<A> Function(ConfigCursor) f) = ConfigReader._;
+
+  factory attempt(A Function(ConfigCursor) f) => ConfigReader._((c) => Success(f(c)));
+
+  ConfigReader<B> map<B>(B Function(A) f) => ConfigReader._((c) => this(c).map(f));
+  ConfigReader<B> mapWithCursor<B>(B Function(ConfigCursor, A) f) => ConfigReader._((c) => this(c).map((a) => f(c, a)));
+  ConfigReader<B> flatMap<B>(ConfigReader<B> Function(A) f) => ConfigReader._((c) => this(c).flatMap((a) => f(a)(c)));
+  ConfigReader<B> mapResult<B>(ConfigResult<B> Function(A) f) => ConfigReader._((c) => this(c).flatMap(f));
+
+  ConfigResult<A> call(ConfigCursor cursor) =>
+      switch (cursor) {
+        final _Found f => _guarded(f),
+        _MissingKey(:final _path, :final _node, :final _unresolved) =>
+            Failure.of(MissingFieldFailure(_path, _node, _unresolved)),
+        _WrongType(:final _path, _node :final node, :final _unresolved)
+          || _Null(:final _path, _node: final Config node, :final _unresolved) =>
+            Failure.of(WrongTypeFailure(
+              _path,
+              node,
+              _unresolved._path.first is _KeySegment ? ConfigMap._typeName : ConfigList._typeName,
+              _unresolved
+            )),
+      };
+
+  ConfigResult<A> _guarded(ConfigCursor cursor) {
+    try {
+      return _read(cursor);
+    } on Exception catch (e, stack) {
+      return switch (e) {
+        ConfigException(:final errors?) when errors.isNotEmpty =>
+            Failure(errors),
+        _ => Failure.of(ReadFailure(cursor._path, cursor._node, e, stack)),
+      };
+    }
+  }
+
+  static final ConfigReader<Config> config = _nodeType<Config>(Config._typeName);
+  static final ConfigReader<ConfigMap> configMap = _nodeType<ConfigMap>(ConfigMap._typeName);
+  static final ConfigReader<ConfigList> configList = _nodeType<ConfigList>(ConfigList._typeName);
+  static final ConfigReader<ConfigScalar<String>> configString = _scalarType<String>(ConfigScalar._stringName);
+  static final ConfigReader<ConfigScalar<int>> configInt = _scalarType<int>(ConfigScalar._intName);
+  static final ConfigReader<ConfigScalar<num>> configNum = _scalarType<num>(ConfigScalar._numName);
+  static final ConfigReader<ConfigScalar<bool>> configBool = _scalarType<bool>(ConfigScalar._boolName);
+  static final ConfigReader<ConfigNull> configNull = _nodeType<ConfigNull>(ConfigNull._typeName);
+
+  static final ConfigReader<Map<String, ConfigCursor>> fieldCursors =
+      configMap.mapWithCursor((cursor, map) => { for (final key in map._children.keys) key: cursor.at(key), });
+  static final ConfigReader<List<ConfigCursor>> itemCursors =
+      configList.mapWithCursor((cursor, list) => [ for (var i = 0; i < list._items.length; i++) cursor.atIndex(i)]);
+
+  static final ConfigReader<Map<String, dynamic>> rawMap = configMap.map((map) => map.raw());
+  static final ConfigReader<List<dynamic>> rawList = configList.map((list) => list.raw());
+  static final ConfigReader<String> string = configString.value;
+  static final ConfigReader<int> integer = configInt.value;
+  static final ConfigReader<num> number = configNum.value;
+  static final ConfigReader<bool> boolean = configBool.value;
+  static final ConfigReader<Null> nullReader = configNull.map((_) => null);
+  static final ConfigReader<Uri> uri = string.map(Uri.parse);
+
+  static ConfigReader<Never> invalid(String message) =>
+      ConfigReader((c) => Failure.of(InvalidValueFailure(c._path, c._node, message)));
+
+  static ConfigReader<Map<K, V>> mapFields<K, V>(ConfigResult<(K, V)> Function(String, ConfigCursor) f) =>
+      fieldCursors.mapResult((fs) =>
+          ConfigResult.sequence(fs.entries.map((entry) => _readPair(f)(entry.key, entry.value)))
+              .map((pairs) => { for (final (k, v) in pairs) k: v,}));
+
+  static ConfigReader<List<V>> mapItems<V>(ConfigResult<V> Function(int, ConfigCursor) f) =>
+      itemCursors.mapResult((itemz) => ConfigResult.sequence(itemz.mapIndexed(_readPair(f))));
+
+  static ConfigReader<A> _nodeType<A extends Config>(String expectedName) =>
+      ConfigReader((cursor) =>
+          switch (cursor) {
+            _Found(:final A _node) => Success(_node),
+            ConfigCursor(:final _path, :final _node) => Failure.of(WrongTypeFailure(_path, _node, expectedName)),
+      });
+
+  static ConfigReader<ConfigScalar<T>> _scalarType<T extends Object>(String expectedName) =>
+      ConfigReader((cursor) =>
+          switch (cursor) {
+            _Found(_node: ConfigScalar(value: final T t, :final _origins)) => Success(ConfigScalar<T>._(value: t, origins: _origins)),
+            ConfigCursor(:final _path, :final _node) => Failure.of(WrongTypeFailure(_path, _node, expectedName)),
+      });
+
+  static ConfigResult<A> Function(B, ConfigCursor) _readPair<A, B>(ConfigResult<A> Function(B, ConfigCursor) f) =>
+          (b, cursor) => ConfigReader((c) => f(b, c))(cursor);
+}
+
+extension <T extends Object> on ConfigReader<ConfigScalar<T>> {
+  ConfigReader<T> get value => map((cs) => cs.value);
+}
+
+mixin _CursorNavigation {
+  ConfigCursor at(String path);
+
+  ConfigCursor atIndex(int index);
+
+  ConfigCursor atPath(ConfigPath path);
+
+  ConfigResult<A> read<A>(ConfigReader<A> reader);
+
+  ConfigResult<A?> maybeRead<A>(ConfigReader<A> reader);
+
+  ConfigResult<String> asString() => read(ConfigReader.string);
+  ConfigResult<int> asInteger() => read(ConfigReader.integer);
+  ConfigResult<num> asNumber() => read(ConfigReader.number);
+  ConfigResult<bool> asBoolean() => read(ConfigReader.boolean);
+  ConfigResult<Null> asNull() => read(ConfigReader.nullReader);
+  ConfigResult<Map<String, dynamic>> asMap() => read(ConfigReader.rawMap);
+  ConfigResult<List<dynamic>> asList() => read(ConfigReader.rawList);
+  ConfigResult<Config> asConfig() => read(ConfigReader.config);
+  ConfigResult<ConfigMap> asConfigMap() => read(ConfigReader.configMap);
+  ConfigResult<ConfigList> asConfigList() => read(ConfigReader.configList);
+  ConfigResult<Map<String, ConfigCursor>> fields() => read(ConfigReader.fieldCursors);
+  ConfigResult<List<ConfigCursor>> items() => read(ConfigReader.itemCursors);
+  ConfigResult<A> attempt<A>(A Function(ConfigCursor) f) => read(ConfigReader.attempt(f));
+
+  ConfigResult<Map<K, V>> mapFields<K, V>(ConfigResult<(K, V)> Function(String, ConfigCursor) f) =>
+      read(ConfigReader.mapFields(f));
+  ConfigResult<List<V>> mapItems<V>(ConfigResult<V> Function(int, ConfigCursor) f) =>
+      read(ConfigReader.mapItems(f));
+
+  ConfigResult<String?> maybeString() => maybeRead(ConfigReader.string);
+  ConfigResult<int?> maybeInteger() => maybeRead(ConfigReader.integer);
+  ConfigResult<num?> maybeNumber() => maybeRead(ConfigReader.number);
+  ConfigResult<bool?> maybeBoolean() => maybeRead(ConfigReader.boolean);
+  ConfigResult<Null> maybeNull() => maybeRead(ConfigReader.nullReader);
+  ConfigResult<Map<String, dynamic>?> maybeMap() => maybeRead(ConfigReader.rawMap);
+  ConfigResult<List<dynamic>?> maybeList() => maybeRead(ConfigReader.rawList);
+  ConfigResult<Config?> maybeConfig() => maybeRead(ConfigReader.config);
+  ConfigResult<ConfigMap?> maybeConfigMap() => maybeRead(ConfigReader.configMap);
+  ConfigResult<ConfigList?> maybeConfigList() => maybeRead(ConfigReader.configList);
+  ConfigResult<Map<String, ConfigCursor>?> maybeFields() => maybeRead(ConfigReader.fieldCursors);
+  ConfigResult<List<ConfigCursor>?> maybeItems() => maybeRead(ConfigReader.itemCursors);
+  ConfigResult<A?> maybeAttempt<A>(A Function(ConfigCursor) f) => maybeRead(ConfigReader.attempt(f));
+
+  ConfigResult<Map<K, V>?> maybeMapFields<K, V>(ConfigResult<(K, V)> Function(String, ConfigCursor) f) =>
+      maybeRead(ConfigReader.mapFields(f));
+  ConfigResult<List<V>?> maybeMapItems<V>(ConfigResult<V> Function(int, ConfigCursor) f) =>
+      maybeRead(ConfigReader.mapItems(f));
+
+  ConfigResult<Uri> asUri() => read(ConfigReader.uri);
+  ConfigResult<Uri?> maybeUri() => maybeRead(ConfigReader.uri);
+
+  ConfigResult<Never> invalid(String message) => read(ConfigReader.invalid(message));
+
+  // unset or null pass, set fails
+  ConfigResult<Null> reject(String message) => maybeRead(ConfigReader.invalid(message));
+}
+
+sealed class const ConfigCursor() with _CursorNavigation {
+  Config get _node;
+  ConfigPath get _path;
+
+  factory ConfigCursor._for(Config node) => _Found(const ConfigPath.empty(), node);
+
+  @override ConfigCursor at(String path) =>
+      _walk(_ConfigSegment._parse(path));
+
+  @override ConfigCursor atIndex(int index) =>
+      _walk([ _ConfigSegment._index(index) ]);
+
+  @override ConfigCursor atPath(ConfigPath path) =>
+      _walk(path._path);
+
+  @override ConfigResult<A> read<A>(ConfigReader<A> reader) => reader(this);
+
+  @override ConfigResult<A?> maybeRead<A>(ConfigReader<A> reader) =>
+      switch (this) {
+        _Found(_node: ConfigNull()) || _MissingKey() || _Null() => Success(null),
+        _ => reader(this),
+      };
+
+  bool get isNull => false;
+
+  ConfigCursor _walk(Iterable<_ConfigSegment> segments) => segments.fold(this, (c, s) => c._step(s));
+
+  ConfigCursor _step(_ConfigSegment segment);
+}
+final class const _Found(@override final ConfigPath _path, @override final Config _node)
+    extends ConfigCursor {
+  @override bool get isNull => switch (_node) {
+    ConfigNull() => true,
+    _ => super.isNull,
+  };
+
+  @override ConfigCursor _step(_ConfigSegment segment) =>
+      switch ((_node, segment)) {
+        (final ConfigNull n, final _) => _Null(_path, n, ConfigPath._of(segment)),
+        (ConfigMap(:final _children), _KeySegment(:final key)) =>
+            switch (_children[key]) {
+              null => _MissingKey(_path, _node, ConfigPath._of(segment)),
+              final child => _Found(_path._atSegment(segment), child),
+            },
+        (ConfigList(:final _items), _IndexSegment(:final index)) =>
+            switch (index) {
+              final i when i >= 0 && i < _items.length =>
+                  _Found(_path._atSegment(segment), _items[i]),
+              _ => _MissingKey(_path, _node, ConfigPath._of(segment)),
+            },
+        _ => _WrongType(_path, _node, ConfigPath._of(segment)),
+      };
+
+}
+final class const _Null(@override final ConfigPath _path, @override final ConfigNull _node, final ConfigPath _unresolved)
+    extends ConfigCursor {
+  @override ConfigCursor _step(_ConfigSegment segment) =>
+      _Null(_path, _node, _unresolved._atSegment(segment));
+}
+final class const _MissingKey(@override final ConfigPath _path, @override final Config _node, final ConfigPath _unresolved)
+    extends ConfigCursor {
+  @override ConfigCursor _step(_ConfigSegment segment) =>
+      _MissingKey(_path, _node, _unresolved._atSegment(segment));
+}
+final class const _WrongType(@override final ConfigPath _path, @override final Config _node, final ConfigPath _unresolved)
+    extends ConfigCursor {
+  @override ConfigCursor _step(_ConfigSegment segment) =>
+      _WrongType(_path, _node, _unresolved._atSegment(segment));
+}

@@ -1,0 +1,14 @@
+# Dart / pub
+.dart_tool/
+.packages
+build/
+doc/api/
+
+# Library package: don't commit the lockfile
+pubspec.lock
+
+# IntelliJ / JetBrains
+.idea/
+*.iml
+*.iws
+*.ipr
