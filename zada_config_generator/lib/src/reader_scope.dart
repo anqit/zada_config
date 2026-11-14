@@ -20,6 +20,11 @@ final class const ReaderDeclaration(
 
   static ReaderDeclaration? of(Element element, String reference) => switch (element) {
     _ when !_customReaderChecker.hasAnnotationOf(element) => null,
+    ConstructorElement() => throw _unsupported(element),
+    FieldElement(isStatic: false) || ExecutableElement(isStatic: false) => throw InvalidGenerationSource(
+      '@CustomReader must annotate a top-level or static declaration',
+      element: element,
+    ),
     PropertyInducingElement(:final type) || GetterElement(returnType: final type) => switch (type) {
       final InterfaceType type when _configReaderChecker.isExactlyType(type) =>
           ReaderDeclaration(reference, reference, element, type.typeArguments.single),

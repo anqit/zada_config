@@ -21,4 +21,6 @@ dependencies:
     path: ..
 
 dev_dependencies:
+  build_test: ^3.5.23
   lints: ^6.1.0
+  test: ^1.33.0
