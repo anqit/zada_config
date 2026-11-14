@@ -12,27 +12,36 @@ const _schemaChecker = TypeChecker.typeNamed(ConfigSchema, inPackage: 'zada_conf
 const _keyChecker = TypeChecker.typeNamed(ConfigKey, inPackage: 'zada_config');
 const _uriChecker = TypeChecker.typeNamed(Uri, inSdk: true);
 const _configReaderChecker = TypeChecker.typeNamed(ConfigReader, inPackage: 'zada_config');
+final _identifier = RegExp(r'^[A-Za-z_$][A-Za-z0-9_$]*$');
 
 final class const ConfigReaderGenerator() extends Generator {
   @override
   Future<String> generate(LibraryReader library, BuildStep buildStep) async {
     final schemas = [
       for (final element in library.classes)
-        if (_schemaConstructor(element) case final constructor?) (element, constructor),
+        for (final schema in schemaConstructors(element)) (element, schema),
     ];
-    _checkUsage(library.element, { for (final (_, constructor) in schemas) constructor });
+    _checkUsage(library.element, schemas);
 
     return [
-      for (final (element, constructor) in schemas) await _generate(element, constructor, buildStep),
+      for (final (element, schema) in schemas) await _generate(element, schema, buildStep),
     ].join('\n\n');
   }
 
-  static void _checkUsage(LibraryElement library, Set<ConstructorElement> schemaConstructors) {
-    final named = <String, List<ReaderDeclaration>>{};
+  static void _checkUsage(LibraryElement library, List<(ClassElement, SchemaConstructor)> schemas) {
+    final schemaConstructors = { for (final (_, schema) in schemas) schema.constructor };
+    final named = <String, List<ReaderDeclaration>>{
+      for (final element in { for (final (element, _) in schemas) element })
+        for (final schema in namedSchemas(element, (name) => generatedReaderName(element, name)))
+          schema.name!: [ schema ],
+    };
     for (final element in _annotatable(library)) {
+      final name = schemaNameOf(element);
       final misuse = switch (element) {
-        _ when _schemaChecker.hasAnnotationOf(element) && element is! ClassElement && element is! ConstructorElement =>
-            '@ConfigSchema must annotate a class or one of its constructors',
+        _ when _schemaChecker.hasAnnotationOf(element) && !_schemaTarget(element) =>
+            '@ConfigSchema must annotate a class, a constructor, or a reader',
+        _ when name != null && !_identifier.hasMatch(name) =>
+            "reader name '$name' must be a valid Dart identifier",
         ConstructorElement(enclosingElement: ClassElement(isAbstract: true), isFactory: false)
             when schemaConstructors.contains(element) =>
             '@ConfigSchema on abstract class ${element.enclosingElement.displayName} needs a factory constructor',
@@ -56,6 +65,13 @@ final class const ConfigReaderGenerator() extends Generator {
       }
     }
   }
+
+  static bool _schemaTarget(Element element) => switch (element) {
+    ClassElement() || ConstructorElement(enclosingElement: ClassElement()) => true,
+    ConstructorElement() || SetterElement() || InterfaceElement() || ExtensionElement() || FormalParameterElement() => false,
+    PropertyInducingElement() || ExecutableElement() => true,
+    _ => false,
+  };
 
   static Iterable<Element> _annotatable(LibraryElement library) sync* {
     for (final instance in <InstanceElement>[
@@ -85,10 +101,8 @@ final class const ConfigReaderGenerator() extends Generator {
     }
   }
 
-  static bool _isSchema(InterfaceElement element) =>
-      _schemaChecker.hasAnnotationOf(element) || element.constructors.any(_schemaChecker.hasAnnotationOf);
-
-  static Future<String> _generate(ClassElement element, ConstructorElement constructor, BuildStep buildStep) async {
+  static Future<String> _generate(ClassElement element, SchemaConstructor schema, BuildStep buildStep) async {
+    final constructor = schema.constructor;
     final scope = ReaderScope.of(element.library);
     final typeSystem = element.library.typeSystem;
     final resolutions = [
@@ -118,7 +132,7 @@ final class const ConfigReaderGenerator() extends Generator {
     };
 
     final buffer = StringBuffer()
-      ..writeln('final ConfigReader<$className> ${generatedReaderName(element)} = ConfigReader((cursor) {');
+      ..writeln('final ConfigReader<$className> ${generatedReaderName(element, schema.name)} = ConfigReader((cursor) {');
     for (final field in fields) {
       buffer.writeln('  final ${field.local} = ${field.readExpression};');
     }
@@ -135,30 +149,6 @@ final class const ConfigReaderGenerator() extends Generator {
 
   static String? _readerNameOf(FormalParameterElement parameter) =>
       _keyChecker.firstAnnotationOf(parameter)?.getField('reader')?.toStringValue();
-
-  static ConstructorElement? _schemaConstructor(ClassElement element) =>
-      switch (element.constructors.where(_schemaChecker.hasAnnotationOf).toList()) {
-        [ final constructor ] => constructor,
-        [ _, final second, ... ] => throw InvalidGenerationSource(
-          'only one constructor of ${element.displayName} can be annotated with @ConfigSchema',
-          element: second,
-        ),
-        [] when _schemaChecker.hasAnnotationOf(element) => _defaultConstructor(element),
-        [] => null,
-      };
-
-  static ConstructorElement _defaultConstructor(ClassElement element) {
-    final generative = element.constructors.where((c) => !c.isFactory).toList();
-    final chosen = generative.where((c) => c.isPrimary).firstOrNull
-        ?? element.unnamedConstructor
-        ?? (generative.length == 1 ? generative.single : null);
-
-    return chosen ?? (throw InvalidGenerationSource(
-      '@ConfigSchema class ${element.displayName} needs a primary, unnamed, or single generative constructor;'
-          ' or annotate the constructor to use',
-      element: element,
-    ));
-  }
 
   static _Resolution _resolve(FormalParameterElement parameter, ReaderScope scope, TypeSystem typeSystem) =>
       switch (_readerNameOf(parameter)) {
@@ -187,7 +177,7 @@ final class const ConfigReaderGenerator() extends Generator {
       _ => switch (_builtIn(type)) {
         final reader? => _Resolved(reader),
         null => switch (element) {
-          final schema? when _isSchema(schema) =>
+          final schema? when hasDefaultSchema(schema) =>
               switch ((_hasReaderHook(schema), scope.referenceTo(schema), scope.generatedReaderOf(schema))) {
                 (true, final reference?, _) => _Resolved('$reference.reader'),
                 (_, _, final generated?) => _Resolved(generated),
@@ -232,7 +222,7 @@ final class const ConfigReaderGenerator() extends Generator {
           '$subject: multiple readers in scope: ${candidates.map((c) => c.reference).join(', ')}',
       _UnknownName(:final name) => switch (global.where((r) => r.name == name)) {
         final found when found.isNotEmpty => "$subject: reader '$name' is not in scope; found ${locations(found)}, import it here",
-        _ => "$subject: no @CustomReader(name: '$name') found",
+        _ => "$subject: no @ConfigSchema(name: '$name') found",
       },
       _WrongType(:final reader) =>
           "$subject: reader '${reader.name}' (${reader.location}) reads ${reader.readType.getDisplayString()}, not $type",
@@ -248,8 +238,8 @@ final class const ConfigReaderGenerator() extends Generator {
             '$subject: no default reader; named readers in scope: ${named.map((r) => r.name).join(', ')}'
                 ' - pick one with @ConfigKey(reader: ...)',
         (_, final found) when found.isNotEmpty =>
-            '$subject: not in scope; found @CustomReader ${locations(found)}, import it here',
-        _ => '$subject: annotate the type with @ConfigSchema or declare a @CustomReader ConfigReader<${type.replaceAll('?', '')}>',
+            '$subject: not in scope; found @ConfigSchema ${locations(found)}, import it here',
+        _ => '$subject: annotate the type or a ConfigReader<${type.replaceAll('?', '')}> with @ConfigSchema',
       },
     };
   }

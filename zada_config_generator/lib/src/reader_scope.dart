@@ -1,3 +1,4 @@
+import 'package:analyzer/dart/constant/value.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/nullability_suffix.dart';
 import 'package:analyzer/dart/element/type.dart';
@@ -9,7 +10,7 @@ import 'package:zada_config/zada_config.dart';
 const _configReaderChecker = TypeChecker.typeNamed(ConfigReader, inPackage: 'zada_config');
 const _configResultChecker = TypeChecker.typeNamed(ConfigResult, inPackage: 'zada_config');
 const _configCursorChecker = TypeChecker.typeNamed(ConfigCursor, inPackage: 'zada_config');
-const _customReaderChecker = TypeChecker.typeNamed(CustomReader, inPackage: 'zada_config');
+const _schemaChecker = TypeChecker.typeNamed(ConfigSchema, inPackage: 'zada_config');
 
 final class const ReaderDeclaration(
   final String reference,
@@ -20,15 +21,14 @@ final class const ReaderDeclaration(
 ) {
   String get location => '${declaration.displayName} in ${declaration.library?.uri}';
 
-  static ReaderDeclaration? of(Element element, String reference) => switch (_customReaderChecker.firstAnnotationOf(element)) {
-    null => null,
-    final annotation => _shaped(element, reference, annotation.getField('name')?.toStringValue()),
+  static ReaderDeclaration? of(Element element, String reference) => switch ((element, _schemaChecker.firstAnnotationOf(element))) {
+    (_, null) || (ClassElement() || ConstructorElement(), _) => null,
+    (_, final annotation?) => _shaped(element, reference, _nameOf(annotation)),
   };
 
   static ReaderDeclaration _shaped(Element element, String reference, String? name) => switch (element) {
-    ConstructorElement() => throw _unsupported(element),
     FieldElement(isStatic: false) || ExecutableElement(isStatic: false) => throw InvalidGenerationSource(
-      '@CustomReader must annotate a top-level or static declaration',
+      '@ConfigSchema readers must be top-level or static',
       element: element,
     ),
     PropertyInducingElement(:final type) || GetterElement(returnType: final type) => switch (type) {
@@ -49,8 +49,8 @@ final class const ReaderDeclaration(
   };
 
   static InvalidGenerationSource _unsupported(Element element) => InvalidGenerationSource(
-    '@CustomReader must annotate a ConfigReader<T>, a getter or no-argument function returning one,'
-        ' or a function from ConfigCursor to ConfigResult<T>',
+    '@ConfigSchema must annotate a class, a constructor, a ConfigReader<T>, a getter or no-argument function'
+        ' returning one, or a function from ConfigCursor to ConfigResult<T>',
     element: element,
   );
 }
@@ -96,8 +96,68 @@ List<String> candidateKeys(FormalParameterElement parameter) => switch ((
   (false, false) => [ _baseKey(parameter.type) ],
 };
 
-String generatedReaderName(InterfaceElement schema) =>
-    '${schema.displayName.startsWith('_') ? '_' : ''}\$${schema.displayName}Reader';
+String? schemaNameOf(Element element) => switch (_schemaChecker.firstAnnotationOf(element)) {
+  final annotation? => _nameOf(annotation),
+  null => null,
+};
+
+String? _nameOf(DartObject annotation) => annotation.getField('name')?.toStringValue();
+
+typedef SchemaConstructor = ({ ConstructorElement constructor, String? name });
+
+List<SchemaConstructor> schemaConstructors(ClassElement element) {
+  final annotated = [
+    for (final constructor in element.constructors)
+      if (_schemaChecker.firstAnnotationOf(constructor) case final annotation?)
+        (constructor: constructor, name: _nameOf(annotation)),
+  ];
+  final schemas = [
+    ...annotated,
+    if (_schemaChecker.firstAnnotationOf(element) case final annotation?)
+      (constructor: _classConstructor(element, annotated), name: _nameOf(annotation)),
+  ];
+
+  return switch (schemas.where((s) => s.name == null).toList()) {
+    [ _, final second, ... ] => throw InvalidGenerationSource(
+      'only one unnamed @ConfigSchema is allowed for ${element.displayName}; name the others',
+      element: second.constructor,
+    ),
+    _ => schemas,
+  };
+}
+
+bool hasDefaultSchema(InterfaceElement element) =>
+    element is ClassElement && schemaConstructors(element).any((s) => s.name == null);
+
+ConstructorElement _classConstructor(ClassElement element, List<SchemaConstructor> annotated) {
+  final generative = element.constructors.where((c) => !c.isFactory).toList();
+  final chosen = generative.where((c) => c.isPrimary).firstOrNull
+      ?? element.unnamedConstructor
+      ?? (generative.length == 1 ? generative.single : null)
+      ?? (throw InvalidGenerationSource(
+        '@ConfigSchema class ${element.displayName} needs a primary, unnamed, or single generative constructor;'
+            ' or annotate the constructor to use',
+        element: element,
+      ));
+
+  return switch (annotated.any((s) => s.constructor == chosen)) {
+    true => throw InvalidGenerationSource(
+      'annotate either ${element.displayName} or its constructor ${chosen.displayName} with @ConfigSchema, not both',
+      element: chosen,
+    ),
+    false => chosen,
+  };
+}
+
+Iterable<ReaderDeclaration> namedSchemas(ClassElement element, String? Function(String name) expression) => [
+  for (final (:constructor, :name) in schemaConstructors(element))
+    if (name case final name?)
+      if (expression(name) case final expression?)
+        ReaderDeclaration(element.displayName, expression, constructor, element.thisType, name),
+];
+
+String generatedReaderName(InterfaceElement schema, [ String? name ]) =>
+    '${schema.displayName.startsWith('_') ? '_' : ''}\$${schema.displayName}Reader${name == null ? '' : '\$$name'}';
 
 InvalidGenerationSource nameClash(String name, Iterable<ReaderDeclaration> readers) => InvalidGenerationSource(
   'reader name \'$name\' is used by multiple readers: ${readers.map((r) => r.location).join(', ')}',
@@ -136,8 +196,8 @@ final class ReaderScope {
       if (candidateKeys(parameter).contains(typeKey(reader.readType))) reader,
   ];
 
-  String? generatedReaderOf(InterfaceElement schema) {
-    final name = generatedReaderName(schema);
+  String? generatedReaderOf(InterfaceElement schema, [ String? schemaName ]) {
+    final name = generatedReaderName(schema, schemaName);
     return switch (schema.library) {
       final library when library == _library => name,
       _ when name.startsWith('_') => null,
@@ -152,7 +212,11 @@ final class ReaderScope {
     if (element is InterfaceElement) {
       _references.putIfAbsent(element, () => reference);
     }
-    for (final declaration in _declarations(element, reference)) {
+    final declarations = [
+      ..._declarations(element, reference),
+      if (element is ClassElement) ...namedSchemas(element, (name) => generatedReaderOf(element, name)),
+    ];
+    for (final declaration in declarations) {
       switch (declaration.name) {
         case final name?:
           final readers = _named[name] ??= {};
@@ -205,6 +269,9 @@ Future<List<ReaderDeclaration>> globalReaders(BuildStep buildStep) async {
 
   return [
     for (final library in libraries.values)
-      ..._topLevelElements(library).expand((e) => _declarations(e, e.displayName)),
+      for (final element in _topLevelElements(library)) ...[
+        ..._declarations(element, element.displayName),
+        if (element is ClassElement) ...namedSchemas(element, (name) => generatedReaderName(element, name)),
+      ],
   ];
 }

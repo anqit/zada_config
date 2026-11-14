@@ -224,6 +224,86 @@ class Other(final int value);
     });
   });
 
+  group('named schemas', () {
+    test('a class can have a default and named constructor schemas', () async {
+      final output = await _generated('''
+@ConfigSchema()
+class Endpoint(final String host, final int port) {
+  @ConfigSchema(name: 'url')
+  Endpoint.parse(String url) : this(Uri.parse(url).host, Uri.parse(url).port);
+}
+
+@ConfigSchema()
+class Uses(final Endpoint api, @ConfigKey.reader('url') final Endpoint? auth);
+''');
+
+      expect(output, _code(r'final ConfigReader<Endpoint> $EndpointReader = '));
+      expect(output, _code(r'final ConfigReader<Endpoint> $EndpointReader$url = '));
+      expect(output, _code(r"cursor.at('url').read(ConfigReader.string)"));
+      expect(output, _code(r"cursor.at('api').read($EndpointReader)"));
+      expect(output, _code(r"cursor.at('auth').maybeRead($EndpointReader$url)"));
+    });
+
+    test('a named class schema has no default', () async {
+      final error = await _error('''
+@ConfigSchema(name: 'inner')
+class Inner(final int value);
+
+@ConfigSchema()
+class Uses(final Inner inner);
+''');
+
+      expect(error, contains('inner (Inner): no default reader; named readers in scope: inner'));
+    });
+
+    test('named schemas from other libraries keep the prefix', () async {
+      final output = await _generated(
+        '''
+import 'inner.dart' as i;
+
+@ConfigSchema()
+class Uses(@ConfigKey.reader('compact') final i.Inner inner);
+''',
+        {
+          'inner.dart': '''
+import 'package:zada_config/zada_config.dart';
+
+class Inner(final int value) {
+  @ConfigSchema(name: 'compact')
+  Inner.compact(String value) : this(int.parse(value));
+}
+''',
+        },
+      );
+
+      expect(output, _code(r"cursor.at('inner').read(i.$InnerReader$compact)"));
+    });
+
+    test('a class and its chosen constructor cannot both be annotated', () async {
+      final error = await _error('''
+@ConfigSchema()
+class Inner {
+  @ConfigSchema(name: 'other')
+  Inner(int value);
+}
+''');
+
+      expect(error, contains('annotate either Inner or its constructor Inner.new with @ConfigSchema, not both'));
+    });
+
+    test('schema names clash with reader names', () async {
+      final error = await _error('''
+@ConfigSchema(name: 'count')
+class Count(final int value);
+
+@ConfigSchema(name: 'count')
+final ConfigReader<int> countReader = ConfigReader.integer;
+''');
+
+      expect(error, contains("reader name 'count' is used by multiple readers"));
+    });
+  });
+
   group('constructors', () {
     test('an annotated constructor is used over the default', () async {
       final output = await _generated('''
@@ -240,7 +320,7 @@ class Choice {
       expect(output, _code('Choice.fromText(\$text.getOrThrow)'));
     });
 
-    test('only one constructor can be annotated', () async {
+    test('only one unnamed schema per class', () async {
       final error = await _error('''
 class Choice {
   @ConfigSchema()
@@ -251,11 +331,11 @@ class Choice {
 }
 ''');
 
-      expect(error, contains('only one constructor of Choice can be annotated with @ConfigSchema'));
+      expect(error, contains('only one unnamed @ConfigSchema is allowed for Choice; name the others'));
     });
   });
 
-  group('custom readers', () {
+  group('reader schemas', () {
     test('every supported shape', () async {
       final output = await _generated('''
 class A(final int v);
@@ -263,17 +343,17 @@ class B(final int v);
 class C(final int v);
 class D(final int v);
 
-@CustomReader()
+@ConfigSchema()
 final ConfigReader<A> aReader = ConfigReader.integer.map(A.new);
 
-@CustomReader()
+@ConfigSchema()
 ConfigReader<B> get bReader => ConfigReader.integer.map(B.new);
 
-@CustomReader()
+@ConfigSchema()
 ConfigReader<C> cReader() => ConfigReader.integer.map(C.new);
 
 class Readers {
-  @CustomReader()
+  @ConfigSchema()
   static ConfigResult<D> readD(ConfigCursor cursor) => cursor.asInteger().map(D.new);
 }
 
@@ -301,7 +381,7 @@ import 'package:zada_config/zada_config.dart';
 
 class Seconds(final int value);
 
-@CustomReader()
+@ConfigSchema()
 final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
 ''',
         },
@@ -316,10 +396,10 @@ class Seconds(final int value);
 class Base();
 class Derived() extends Base;
 
-@CustomReader(name: 'seconds')
+@ConfigSchema(name: 'seconds')
 final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
 
-@CustomReader(name: 'derived')
+@ConfigSchema(name: 'derived')
 ConfigResult<Derived> readDerived(ConfigCursor cursor) => cursor.asInteger().map((_) => Derived());
 
 @ConfigSchema()
@@ -339,10 +419,10 @@ class Uses(
       final error = await _error('''
 class Seconds(final int value);
 
-@CustomReader(name: 'seconds')
+@ConfigSchema(name: 'seconds')
 final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
 
-@CustomReader(name: 'millis')
+@ConfigSchema(name: 'millis')
 final ConfigReader<Seconds> millisReader = ConfigReader.integer.map((ms) => Seconds(ms ~/ 1000));
 
 @ConfigSchema()
@@ -358,10 +438,10 @@ class Uses(final Seconds timeout);
       final output = await _generated('''
 class Seconds(final int value);
 
-@CustomReader()
+@ConfigSchema()
 final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
 
-@CustomReader(name: 'millis')
+@ConfigSchema(name: 'millis')
 final ConfigReader<Seconds> millisReader = ConfigReader.integer.map((ms) => Seconds(ms ~/ 1000));
 
 @ConfigSchema()
@@ -375,7 +455,7 @@ class Uses(final Seconds timeout, @ConfigKey.reader('millis') final Seconds dela
     test('unknown and mistyped names are reported', () async {
       final error = await _error(
         '''
-@CustomReader(name: 'count')
+@ConfigSchema(name: 'count')
 final ConfigReader<int> countReader = ConfigReader.integer;
 
 @ConfigSchema()
@@ -389,7 +469,7 @@ class Uses(
           'readers.dart': '''
 import 'package:zada_config/zada_config.dart';
 
-@CustomReader(name: 'elsewhere')
+@ConfigSchema(name: 'elsewhere')
 final ConfigReader<int> elsewhereReader = ConfigReader.integer;
 ''',
         },
@@ -399,15 +479,15 @@ final ConfigReader<int> elsewhereReader = ConfigReader.integer;
       expect(error, contains(
         "value (int): reader 'elsewhere' is not in scope; found elsewhereReader in package:a/readers.dart, import it here",
       ));
-      expect(error, contains("other (int): no @CustomReader(name: 'nowhere') found"));
+      expect(error, contains("other (int): no @ConfigSchema(name: 'nowhere') found"));
     });
 
     test('names must be unique', () async {
       final error = await _error('''
-@CustomReader(name: 'count')
+@ConfigSchema(name: 'count')
 final ConfigReader<int> one = ConfigReader.integer;
 
-@CustomReader(name: 'count')
+@ConfigSchema(name: 'count')
 final ConfigReader<String> two = ConfigReader.string;
 ''');
 
@@ -419,7 +499,7 @@ final ConfigReader<String> two = ConfigReader.string;
         '''
 import 'readers.dart';
 
-@CustomReader(name: 'count')
+@ConfigSchema(name: 'count')
 final ConfigReader<int> one = ConfigReader.integer;
 
 @ConfigSchema()
@@ -429,7 +509,7 @@ class Uses(final int value);
           'readers.dart': '''
 import 'package:zada_config/zada_config.dart';
 
-@CustomReader(name: 'count')
+@ConfigSchema(name: 'count')
 final ConfigReader<int> two = ConfigReader.integer;
 ''',
         },
@@ -442,7 +522,7 @@ final ConfigReader<int> two = ConfigReader.integer;
       final output = await _generated('''
 class Seconds(final int value);
 
-@CustomReader()
+@ConfigSchema()
 final ConfigReader<Seconds?> optionalSeconds = ConfigReader.integer.map((s) => s == 0 ? null : Seconds(s));
 
 @ConfigSchema()
@@ -455,14 +535,14 @@ class Uses(final Seconds? timeout, [ final Seconds delay = const Seconds(1), ]);
       final error = await _error('''
 class Seconds(final int value);
 
-@CustomReader()
+@ConfigSchema()
 final ConfigReader<Seconds?> optionalSeconds = ConfigReader.integer.map((s) => s == 0 ? null : Seconds(s));
 
 @ConfigSchema()
 class Uses(final Seconds timeout);
 ''');
 
-      expect(error, contains('timeout (Seconds): annotate the type with @ConfigSchema'));
+      expect(error, contains('timeout (Seconds): annotate the type or a ConfigReader<Seconds> with @ConfigSchema'));
     });
 
     test('nullable fields prefer a nullable default and fall back to a non-null one', () async {
@@ -470,13 +550,13 @@ class Uses(final Seconds timeout);
 class Seconds(final int value);
 class Millis(final int value);
 
-@CustomReader()
+@ConfigSchema()
 final ConfigReader<Seconds> seconds = ConfigReader.integer.map(Seconds.new);
 
-@CustomReader()
+@ConfigSchema()
 final ConfigReader<Seconds?> optionalSeconds = ConfigReader.integer.map((s) => s == 0 ? null : Seconds(s));
 
-@CustomReader()
+@ConfigSchema()
 final ConfigReader<Millis> millis = ConfigReader.integer.map(Millis.new);
 
 @ConfigSchema()
@@ -490,7 +570,7 @@ class Uses(final Seconds required, final Seconds? optional, final Millis? fallba
 
     test('named nullable readers need a field that accepts null', () async {
       final output = await _generated('''
-@CustomReader(name: 'port')
+@ConfigSchema(name: 'port')
 final ConfigReader<int?> portReader = ConfigReader.integer.map((p) => p == 0 ? null : p);
 
 @ConfigSchema()
@@ -501,7 +581,7 @@ class Uses(@ConfigKey.reader('port') final int? port, [ @ConfigKey.reader('port'
       expect(output, _code("cursor.at('fallback').maybeRead(portReader).map((v) => v ?? 80)"));
 
       final error = await _error('''
-@CustomReader(name: 'port')
+@ConfigSchema(name: 'port')
 final ConfigReader<int?> portReader = ConfigReader.integer.map((p) => p == 0 ? null : p);
 
 @ConfigSchema()
@@ -513,22 +593,22 @@ class Uses(@ConfigKey.reader('port') final int port);
 
     test('an unsupported shape fails even when unused', () async {
       final error = await _error('''
-@CustomReader()
+@ConfigSchema()
 int notAReader = 3;
 ''');
 
-      expect(error, contains('@CustomReader must annotate a ConfigReader<T>'));
+      expect(error, contains('@ConfigSchema must annotate a class, a constructor, a ConfigReader<T>'));
     });
 
     test('instance members are rejected', () async {
       final error = await _error('''
 class Holder {
-  @CustomReader()
+  @ConfigSchema()
   final ConfigReader<int> reader = ConfigReader.integer;
 }
 ''');
 
-      expect(error, contains('@CustomReader must annotate a top-level or static declaration'));
+      expect(error, contains('@ConfigSchema readers must be top-level or static'));
     });
   });
 
@@ -539,7 +619,7 @@ class Holder {
 enum Mode { a, b }
 ''');
 
-      expect(error, contains('@ConfigSchema must annotate a class or one of its constructors'));
+      expect(error, contains('@ConfigSchema must annotate a class, a constructor, or a reader'));
     });
 
     test('@ConfigSchema on an abstract class without a factory', () async {
@@ -549,6 +629,15 @@ abstract class Base(final int value);
 ''');
 
       expect(error, contains('@ConfigSchema on abstract class Base needs a factory constructor'));
+    });
+
+    test('invalid reader names', () async {
+      final error = await _error('''
+@ConfigSchema(name: 'not-valid')
+class Inner(final int value);
+''');
+
+      expect(error, contains("reader name 'not-valid' must be a valid Dart identifier"));
     });
 
     test('@ConfigKey outside a schema constructor', () async {
@@ -588,25 +677,25 @@ class Uses(final Seconds timeout, final Object other);
 import 'package:zada_config/zada_config.dart';
 import 'seconds.dart';
 
-@CustomReader()
+@ConfigSchema()
 final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
 ''',
         },
       );
 
       expect(error, contains('Uses: 2 parameters have no reader'));
-      expect(error, contains('timeout (Seconds): not in scope; found @CustomReader secondsReader in package:a/readers.dart'));
-      expect(error, contains('other (Object): annotate the type with @ConfigSchema or declare a @CustomReader ConfigReader<Object>'));
+      expect(error, contains('timeout (Seconds): not in scope; found @ConfigSchema secondsReader in package:a/readers.dart'));
+      expect(error, contains('other (Object): annotate the type or a ConfigReader<Object> with @ConfigSchema'));
     });
 
     test('two readers in scope are ambiguous', () async {
       final error = await _error('''
 class Seconds(final int value);
 
-@CustomReader()
+@ConfigSchema()
 final ConfigReader<Seconds> one = ConfigReader.integer.map(Seconds.new);
 
-@CustomReader()
+@ConfigSchema()
 final ConfigReader<Seconds> two = ConfigReader.integer.map(Seconds.new);
 
 @ConfigSchema()
