@@ -164,20 +164,24 @@ final class const ConfigReaderGenerator() extends Generator {
       switch (_readerNameOf(parameter)) {
         final name? => switch (scope.named(name)) {
           null => _UnknownName(name),
-          final reader when typeSystem.isSubtypeOf(reader.readType, typeSystem.promoteToNonNull(parameter.type)) =>
-              _Resolved(reader.expression),
+          final reader when _fits(reader.readType, parameter, typeSystem) => _Resolved(reader.expression),
           final reader => _WrongType(reader),
         },
-        null => _resolveDefault(parameter.type, scope),
+        null => _resolveDefault(parameter, scope),
       };
 
-  static _Resolution _resolveDefault(DartType type, ReaderScope scope) {
+  static bool _fits(DartType readType, FormalParameterElement parameter, TypeSystem typeSystem) =>
+      typeSystem.isSubtypeOf(typeSystem.promoteToNonNull(readType), typeSystem.promoteToNonNull(parameter.type))
+          && (typeSystem.isNonNullable(readType) || acceptsNull(parameter));
+
+  static _Resolution _resolveDefault(FormalParameterElement parameter, ReaderScope scope) {
+    final type = parameter.type;
     final element = switch (type) {
       InterfaceType(:final element) => element,
       _ => null,
     };
 
-    return switch (scope.readersFor(type)) {
+    return switch (scope.readersFor(parameter)) {
       [ final custom ] => _Resolved(custom.expression),
       [ _, _, ... ] && final candidates => _Ambiguous(candidates),
       _ => switch (_builtIn(type)) {
@@ -237,8 +241,8 @@ final class const ConfigReaderGenerator() extends Generator {
               ' is not visible here; import it, or give ${schema.displayName} a static'
               ' `ConfigReader<${schema.displayName}> reader`',
       _Missing() => switch ((
-        scope.namedFor(parameter.type),
-        global.where((r) => r.name == null && typeKey(r.readType) == typeKey(parameter.type)),
+        scope.namedFor(parameter),
+        global.where((r) => r.name == null && candidateKeys(parameter).contains(typeKey(r.readType))),
       )) {
         (final named, _) when named.isNotEmpty =>
             '$subject: no default reader; named readers in scope: ${named.map((r) => r.name).join(', ')}'

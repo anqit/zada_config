@@ -1,4 +1,5 @@
 import 'package:analyzer/dart/element/element.dart';
+import 'package:analyzer/dart/element/nullability_suffix.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:build/build.dart';
 import 'package:glob/glob.dart';
@@ -72,11 +73,28 @@ List<Element> _topLevelElements(LibraryElement library) => [
   ...library.topLevelVariables, ...library.getters.where((g) => g.isOriginDeclaration), ...library.topLevelFunctions,
 ];
 
-String typeKey(DartType type) {
+String typeKey(DartType type) => switch (type.nullabilitySuffix) {
+  NullabilitySuffix.question => '${_baseKey(type)}?',
+  _ => _baseKey(type),
+};
+
+String _baseKey(DartType type) {
   final display = type.getDisplayString();
   final nonNull = display.endsWith('?') ? display.substring(0, display.length - 1) : display;
   return '${type.element?.library?.uri}#$nonNull';
 }
+
+bool acceptsNull(FormalParameterElement parameter) =>
+    parameter.type.nullabilitySuffix == NullabilitySuffix.question || parameter.hasDefaultValue;
+
+List<String> candidateKeys(FormalParameterElement parameter) => switch ((
+  parameter.type.nullabilitySuffix == NullabilitySuffix.question,
+  acceptsNull(parameter),
+)) {
+  (true, _) => [ typeKey(parameter.type), _baseKey(parameter.type) ],
+  (false, true) => [ _baseKey(parameter.type), '${_baseKey(parameter.type)}?' ],
+  (false, false) => [ _baseKey(parameter.type) ],
+};
 
 String generatedReaderName(InterfaceElement schema) =>
     '${schema.displayName.startsWith('_') ? '_' : ''}\$${schema.displayName}Reader';
@@ -107,13 +125,15 @@ final class ReaderScope {
 
   String? referenceTo(Element element) => _references[element];
 
-  List<ReaderDeclaration> readersFor(DartType type) => [ ...?_defaults[typeKey(type)]?.values ];
+  List<ReaderDeclaration> readersFor(FormalParameterElement parameter) => candidateKeys(parameter)
+      .map((key) => [ ...?_defaults[key]?.values ])
+      .firstWhere((readers) => readers.isNotEmpty, orElse: () => const []);
 
   ReaderDeclaration? named(String name) => _named[name]?.values.single;
 
-  List<ReaderDeclaration> namedFor(DartType type) => [
+  List<ReaderDeclaration> namedFor(FormalParameterElement parameter) => [
     for (final reader in _named.values.expand((r) => r.values))
-      if (typeKey(reader.readType) == typeKey(type)) reader,
+      if (candidateKeys(parameter).contains(typeKey(reader.readType))) reader,
   ];
 
   String? generatedReaderOf(InterfaceElement schema) {

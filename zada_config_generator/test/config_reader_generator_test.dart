@@ -438,6 +438,79 @@ final ConfigReader<int> two = ConfigReader.integer;
       expect(error, contains("reader name 'count' is used by multiple readers"));
     });
 
+    test('nullable defaults only serve fields that accept null', () async {
+      final output = await _generated('''
+class Seconds(final int value);
+
+@CustomReader()
+final ConfigReader<Seconds?> optionalSeconds = ConfigReader.integer.map((s) => s == 0 ? null : Seconds(s));
+
+@ConfigSchema()
+class Uses(final Seconds? timeout, [ final Seconds delay = const Seconds(1), ]);
+''');
+
+      expect(output, _code("cursor.at('timeout').maybeRead(optionalSeconds)"));
+      expect(output, _code("cursor.at('delay').maybeRead(optionalSeconds).map((v) => v ?? const Seconds(1))"));
+
+      final error = await _error('''
+class Seconds(final int value);
+
+@CustomReader()
+final ConfigReader<Seconds?> optionalSeconds = ConfigReader.integer.map((s) => s == 0 ? null : Seconds(s));
+
+@ConfigSchema()
+class Uses(final Seconds timeout);
+''');
+
+      expect(error, contains('timeout (Seconds): annotate the type with @ConfigSchema'));
+    });
+
+    test('nullable fields prefer a nullable default and fall back to a non-null one', () async {
+      final output = await _generated('''
+class Seconds(final int value);
+class Millis(final int value);
+
+@CustomReader()
+final ConfigReader<Seconds> seconds = ConfigReader.integer.map(Seconds.new);
+
+@CustomReader()
+final ConfigReader<Seconds?> optionalSeconds = ConfigReader.integer.map((s) => s == 0 ? null : Seconds(s));
+
+@CustomReader()
+final ConfigReader<Millis> millis = ConfigReader.integer.map(Millis.new);
+
+@ConfigSchema()
+class Uses(final Seconds required, final Seconds? optional, final Millis? fallback);
+''');
+
+      expect(output, _code("cursor.at('required').read(seconds)"));
+      expect(output, _code("cursor.at('optional').maybeRead(optionalSeconds)"));
+      expect(output, _code("cursor.at('fallback').maybeRead(millis)"));
+    });
+
+    test('named nullable readers need a field that accepts null', () async {
+      final output = await _generated('''
+@CustomReader(name: 'port')
+final ConfigReader<int?> portReader = ConfigReader.integer.map((p) => p == 0 ? null : p);
+
+@ConfigSchema()
+class Uses(@ConfigKey.reader('port') final int? port, [ @ConfigKey.reader('port') final int fallback = 80, ]);
+''');
+
+      expect(output, _code("cursor.at('port').maybeRead(portReader)"));
+      expect(output, _code("cursor.at('fallback').maybeRead(portReader).map((v) => v ?? 80)"));
+
+      final error = await _error('''
+@CustomReader(name: 'port')
+final ConfigReader<int?> portReader = ConfigReader.integer.map((p) => p == 0 ? null : p);
+
+@ConfigSchema()
+class Uses(@ConfigKey.reader('port') final int port);
+''');
+
+      expect(error, contains("port (int): reader 'port' (portReader in package:a/schema.dart) reads int?, not int"));
+    });
+
     test('an unsupported shape fails even when unused', () async {
       final error = await _error('''
 @CustomReader()
