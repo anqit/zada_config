@@ -74,15 +74,13 @@ class Flags({ @ConfigKey('is-on') required final bool on, final Uri? link });
     test('nested schemas use their generated reader', () async {
       final output = await _generated('''
 @ConfigSchema()
-class Inner(final int value) {
-  static final ConfigReader<Inner> reader = _\$InnerReader;
-}
+class Inner(final int value);
 
 @ConfigSchema()
 class Outer(final Inner inner);
 ''');
 
-      expect(output, _code("cursor.at('inner').read(Inner.reader)"));
+      expect(output, _code(r"cursor.at('inner').read($InnerReader)"));
     });
 
     test('nested schemas resolve regardless of declaration or build order', () async {
@@ -94,24 +92,20 @@ import 'inner.dart';
 class Outer(final Inner inner, final Later later);
 
 @ConfigSchema()
-class Later(final int value) {
-  static final ConfigReader<Later> reader = _\$LaterReader;
-}
+class Later(final int value);
 ''',
         {
           'inner.dart': '''
 import 'package:zada_config/zada_config.dart';
 
 @ConfigSchema()
-class Inner(final int value) {
-  static final reader = _\$InnerReader;
-}
+class Inner(final int value);
 ''',
         },
       );
 
-      expect(output, _code("cursor.at('inner').read(Inner.reader)"));
-      expect(output, _code("cursor.at('later').read(Later.reader)"));
+      expect(output, _code(r"cursor.at('inner').read($InnerReader)"));
+      expect(output, _code(r"cursor.at('later').read($LaterReader)"));
     });
   });
 
@@ -152,20 +146,6 @@ class Inner(final int value);
 
       expect(output, _code(r"cursor.at('inner').read(i.$InnerReader)"));
       expect(output, _code(r"cursor.at('local').read(_$_LocalReader)"));
-    });
-
-    test('a reader hook is preferred', () async {
-      final output = await _generated('''
-@ConfigSchema()
-class Inner(final int value) {
-  static final ConfigReader<Inner> reader = \$InnerReader;
-}
-
-@ConfigSchema()
-class Outer(final Inner inner);
-''');
-
-      expect(output, _code("cursor.at('inner').read(Inner.reader)"));
     });
 
     test('follow exports', () async {
@@ -217,10 +197,9 @@ class Other(final int value);
       );
 
       expect(error, contains(
-        r'inner (Inner): Inner is a @ConfigSchema but its generated reader $InnerReader is not visible here;'
-            ' import it, or give Inner a static `ConfigReader<Inner> reader`',
+        r'inner (Inner): not in scope; found $InnerReader (generated for Inner.new) in package:a/inner.dart, import it here',
       ));
-      expect(error, contains(r'other (Other): Other is a @ConfigSchema but its generated reader $OtherReader is not visible here'));
+      expect(error, contains(r'other (Other): not in scope; found $OtherReader (generated for Other.new) in package:a/other.dart'));
     });
   });
 
@@ -279,8 +258,8 @@ class Inner(final int value) {
       expect(output, _code(r"cursor.at('inner').read(i.$InnerReader$compact)"));
     });
 
-    test('a class and its chosen constructor cannot both be annotated', () async {
-      final error = await _error('''
+    test('a class and its chosen constructor can both be annotated when distinguishable', () async {
+      final output = await _generated('''
 @ConfigSchema()
 class Inner {
   @ConfigSchema(name: 'other')
@@ -288,7 +267,42 @@ class Inner {
 }
 ''');
 
-      expect(error, contains('annotate either Inner or its constructor Inner.new with @ConfigSchema, not both'));
+      expect(output, _code(r'final ConfigReader<Inner> $InnerReader = '));
+      expect(output, _code(r'final ConfigReader<Inner> $InnerReader$other = '));
+
+      final unnamed = await _error('''
+@ConfigSchema()
+class Inner {
+  @ConfigSchema()
+  Inner(int value);
+}
+''');
+
+      expect(unnamed, contains('only one unnamed @ConfigSchema is allowed for Inner; name the others'));
+
+      final clash = await _error('''
+@ConfigSchema(name: 'same')
+class Inner {
+  @ConfigSchema(name: 'same')
+  Inner(int value);
+}
+''');
+
+      expect(clash, contains("reader name 'same' is used by multiple readers"));
+    });
+
+    test('named constructor schemas cannot share a name', () async {
+      final error = await _error('''
+class Inner {
+  @ConfigSchema(name: 'same')
+  Inner.a(int value);
+
+  @ConfigSchema(name: 'same')
+  Inner.b(int value);
+}
+''');
+
+      expect(error, contains("reader name 'same' is used by multiple readers"));
     });
 
     test('schema names clash with reader names', () async {
@@ -663,6 +677,72 @@ class Choice {
   });
 
   group('resolution errors', () {
+    test('built-in readers compete with other defaults', () async {
+      final error = await _error('''
+@ConfigSchema()
+final ConfigReader<int> lenientInt = ConfigReader.integer;
+
+@ConfigSchema()
+class Uses(final int value);
+''');
+
+      expect(error, contains('value (int): multiple readers in scope: ConfigReader.integer, lenientInt'));
+    });
+
+    test('a class schema and a given reader for the same type are ambiguous', () async {
+      final error = await _error('''
+@ConfigSchema()
+class Inner(final int value);
+
+@ConfigSchema()
+final ConfigReader<Inner> innerReader = ConfigReader.integer.map(Inner.new);
+
+@ConfigSchema()
+class Outer(final Inner inner);
+''');
+
+      expect(error, contains(r'inner (Inner): multiple readers in scope: $InnerReader, innerReader'));
+    });
+
+    test('problems are reported by the library that has them', () async {
+      final result = await _build(
+        '''
+import 'readers.dart';
+
+@ConfigSchema()
+class Uses(final int value);
+''',
+        {
+          'readers.dart': '''
+import 'package:zada_config/zada_config.dart';
+
+@ConfigSchema()
+int notAReader = 3;
+''',
+        },
+      );
+
+      expect(result.errors.single, contains('package:a/readers.dart'));
+      expect(
+        result.readerWriter.testing.exists(AssetId('a', '.dart_tool/build/generated/a/lib/schema.config_reader.g.part')),
+        isTrue,
+      );
+    });
+
+    test('problems in a library are reported together', () async {
+      final error = await _error('''
+@ConfigSchema()
+int notAReader = 3;
+
+@ConfigSchema()
+enum Mode { a }
+''');
+
+      expect(error, contains('2 @ConfigSchema problems'));
+      expect(error, contains('@ConfigSchema must annotate a class, a constructor, a ConfigReader<T>'));
+      expect(error, contains('@ConfigSchema must annotate a class, a constructor, or a reader'));
+    });
+
     test('a reader declared elsewhere is suggested', () async {
       final error = await _error(
         '''
@@ -684,7 +764,7 @@ final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new
       );
 
       expect(error, contains('Uses: 2 parameters have no reader'));
-      expect(error, contains('timeout (Seconds): not in scope; found @ConfigSchema secondsReader in package:a/readers.dart'));
+      expect(error, contains('timeout (Seconds): not in scope; found secondsReader in package:a/readers.dart, import it here'));
       expect(error, contains('other (Object): annotate the type or a ConfigReader<Object> with @ConfigSchema'));
     });
 
