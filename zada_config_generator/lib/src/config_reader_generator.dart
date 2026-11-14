@@ -93,7 +93,7 @@ final class const ConfigReaderGenerator() extends Generator {
     };
 
     return switch (scope.readersFor(type)) {
-      [ final custom ] => _Resolved(custom.reference),
+      [ final custom ] => _Resolved(custom.expression),
       [ _, _, ... ] && final candidates => _Ambiguous(candidates),
       _ => switch (_builtIn(type)) {
         final reader? => _Resolved(reader),
