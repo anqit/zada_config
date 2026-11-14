@@ -115,6 +115,115 @@ class Inner(final int value) {
     });
   });
 
+  group('generated readers', () {
+    test('are public, or private for private classes', () async {
+      final output = await _generated('''
+@ConfigSchema()
+class Public(final int value);
+
+@ConfigSchema()
+class _Private(final int value);
+''');
+
+      expect(output, _code(r'final ConfigReader<Public> $PublicReader = '));
+      expect(output, _code(r'final ConfigReader<_Private> _$_PrivateReader = '));
+    });
+
+    test('are the default for nested schemas without a reader hook', () async {
+      final output = await _generated(
+        '''
+import 'inner.dart' as i;
+
+@ConfigSchema()
+class _Local(final int value);
+
+@ConfigSchema()
+class Outer(final i.Inner inner, final _Local local);
+''',
+        {
+          'inner.dart': '''
+import 'package:zada_config/zada_config.dart';
+
+@ConfigSchema()
+class Inner(final int value);
+''',
+        },
+      );
+
+      expect(output, _code(r"cursor.at('inner').read(i.$InnerReader)"));
+      expect(output, _code(r"cursor.at('local').read(_$_LocalReader)"));
+    });
+
+    test('a reader hook is preferred', () async {
+      final output = await _generated('''
+@ConfigSchema()
+class Inner(final int value) {
+  static final ConfigReader<Inner> reader = \$InnerReader;
+}
+
+@ConfigSchema()
+class Outer(final Inner inner);
+''');
+
+      expect(output, _code("cursor.at('inner').read(Inner.reader)"));
+    });
+
+    test('follow exports', () async {
+      final output = await _generated(
+        '''
+import 'barrel.dart';
+
+@ConfigSchema()
+class Outer(final Inner inner);
+''',
+        {
+          'barrel.dart': "export 'inner.dart';\n",
+          'inner.dart': '''
+import 'package:zada_config/zada_config.dart';
+
+@ConfigSchema()
+class Inner(final int value);
+''',
+        },
+      );
+
+      expect(output, _code(r"cursor.at('inner').read($InnerReader)"));
+    });
+
+    test('hidden by combinators are reported', () async {
+      final error = await _error(
+        '''
+import 'inner.dart' show Inner;
+import 'barrel.dart';
+
+@ConfigSchema()
+class Outer(final Inner inner, final Other other);
+''',
+        {
+          'barrel.dart': r"export 'other.dart' hide $OtherReader;" '\n',
+          'inner.dart': '''
+import 'package:zada_config/zada_config.dart';
+
+@ConfigSchema()
+class Inner(final int value);
+''',
+          'other.dart': '''
+import 'package:zada_config/zada_config.dart';
+
+@ConfigSchema()
+class Other(final int value);
+''',
+        },
+      );
+
+      expect(error, contains(
+        r'inner (Inner): Inner is a @ConfigSchema but its generated reader $InnerReader is not visible here;'
+            ' import it, or give Inner a static `ConfigReader<Inner> reader`',
+      ));
+      expect(error, contains(r'other (Other): Other is a @ConfigSchema but its generated reader $OtherReader is not visible here'));
+    });
+  });
+
   group('constructors', () {
     test('an annotated constructor is used over the default', () async {
       final output = await _generated('''
@@ -201,6 +310,134 @@ final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new
       expect(output, _code("cursor.at('timeout').read(r.secondsReader)"));
     });
 
+    test('named readers are selected by @ConfigKey', () async {
+      final output = await _generated('''
+class Seconds(final int value);
+class Base();
+class Derived() extends Base;
+
+@CustomReader(name: 'seconds')
+final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
+
+@CustomReader(name: 'derived')
+ConfigResult<Derived> readDerived(ConfigCursor cursor) => cursor.asInteger().map((_) => Derived());
+
+@ConfigSchema()
+class Uses(
+  @ConfigKey('timeout', reader: 'seconds') final Seconds timeout,
+  @ConfigKey.reader('seconds') final Seconds? delay,
+  @ConfigKey.reader('derived') final Base base,
+);
+''');
+
+      expect(output, _code("cursor.at('timeout').read(secondsReader)"));
+      expect(output, _code("cursor.at('delay').maybeRead(secondsReader)"));
+      expect(output, _code("cursor.at('base').read(ConfigReader(readDerived))"));
+    });
+
+    test('named readers are never used implicitly', () async {
+      final error = await _error('''
+class Seconds(final int value);
+
+@CustomReader(name: 'seconds')
+final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
+
+@CustomReader(name: 'millis')
+final ConfigReader<Seconds> millisReader = ConfigReader.integer.map((ms) => Seconds(ms ~/ 1000));
+
+@ConfigSchema()
+class Uses(final Seconds timeout);
+''');
+
+      expect(error, contains(
+        'timeout (Seconds): no default reader; named readers in scope: seconds, millis - pick one with @ConfigKey(reader: ...)',
+      ));
+    });
+
+    test('a named reader alongside a default', () async {
+      final output = await _generated('''
+class Seconds(final int value);
+
+@CustomReader()
+final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
+
+@CustomReader(name: 'millis')
+final ConfigReader<Seconds> millisReader = ConfigReader.integer.map((ms) => Seconds(ms ~/ 1000));
+
+@ConfigSchema()
+class Uses(final Seconds timeout, @ConfigKey.reader('millis') final Seconds delay);
+''');
+
+      expect(output, _code("cursor.at('timeout').read(secondsReader)"));
+      expect(output, _code("cursor.at('delay').read(millisReader)"));
+    });
+
+    test('unknown and mistyped names are reported', () async {
+      final error = await _error(
+        '''
+@CustomReader(name: 'count')
+final ConfigReader<int> countReader = ConfigReader.integer;
+
+@ConfigSchema()
+class Uses(
+  @ConfigKey.reader('count') final String label,
+  @ConfigKey.reader('elsewhere') final int value,
+  @ConfigKey.reader('nowhere') final int other,
+);
+''',
+        {
+          'readers.dart': '''
+import 'package:zada_config/zada_config.dart';
+
+@CustomReader(name: 'elsewhere')
+final ConfigReader<int> elsewhereReader = ConfigReader.integer;
+''',
+        },
+      );
+
+      expect(error, contains("label (String): reader 'count' (countReader in package:a/schema.dart) reads int, not String"));
+      expect(error, contains(
+        "value (int): reader 'elsewhere' is not in scope; found elsewhereReader in package:a/readers.dart, import it here",
+      ));
+      expect(error, contains("other (int): no @CustomReader(name: 'nowhere') found"));
+    });
+
+    test('names must be unique', () async {
+      final error = await _error('''
+@CustomReader(name: 'count')
+final ConfigReader<int> one = ConfigReader.integer;
+
+@CustomReader(name: 'count')
+final ConfigReader<String> two = ConfigReader.string;
+''');
+
+      expect(error, contains("reader name 'count' is used by multiple readers: one in package:a/schema.dart, two in package:a/schema.dart"));
+    });
+
+    test('names must be unique across imports', () async {
+      final error = await _error(
+        '''
+import 'readers.dart';
+
+@CustomReader(name: 'count')
+final ConfigReader<int> one = ConfigReader.integer;
+
+@ConfigSchema()
+class Uses(final int value);
+''',
+        {
+          'readers.dart': '''
+import 'package:zada_config/zada_config.dart';
+
+@CustomReader(name: 'count')
+final ConfigReader<int> two = ConfigReader.integer;
+''',
+        },
+      );
+
+      expect(error, contains("reader name 'count' is used by multiple readers"));
+    });
+
     test('an unsupported shape fails even when unused', () async {
       final error = await _error('''
 @CustomReader()
@@ -264,28 +501,6 @@ class Choice {
   });
 
   group('resolution errors', () {
-    test('a nested schema needs a static reader of its own type', () async {
-      final error = await _error('''
-@ConfigSchema()
-class Missing(final int value);
-
-@ConfigSchema()
-class Wrong(final int value) {
-  static final ConfigReader<int> reader = ConfigReader.integer;
-}
-
-@ConfigSchema()
-class Outer(final Missing missing, final Wrong wrong);
-''');
-
-      expect(error, contains('Outer: 2 parameters have no reader'));
-      expect(error, contains(
-        'missing (Missing): Missing is a @ConfigSchema but has no static `ConfigReader<Missing> reader`;'
-            r' add `static final ConfigReader<Missing> reader = _$MissingReader;`',
-      ));
-      expect(error, contains('wrong (Wrong): Wrong is a @ConfigSchema but has no static `ConfigReader<Wrong> reader`'));
-    });
-
     test('a reader declared elsewhere is suggested', () async {
       final error = await _error(
         '''

@@ -15,11 +15,16 @@ final class const ReaderDeclaration(
   final String expression,
   final Element declaration,
   final DartType readType,
+  final String? name,
 ) {
   String get location => '${declaration.displayName} in ${declaration.library?.uri}';
 
-  static ReaderDeclaration? of(Element element, String reference) => switch (element) {
-    _ when !_customReaderChecker.hasAnnotationOf(element) => null,
+  static ReaderDeclaration? of(Element element, String reference) => switch (_customReaderChecker.firstAnnotationOf(element)) {
+    null => null,
+    final annotation => _shaped(element, reference, annotation.getField('name')?.toStringValue()),
+  };
+
+  static ReaderDeclaration _shaped(Element element, String reference, String? name) => switch (element) {
     ConstructorElement() => throw _unsupported(element),
     FieldElement(isStatic: false) || ExecutableElement(isStatic: false) => throw InvalidGenerationSource(
       '@CustomReader must annotate a top-level or static declaration',
@@ -27,16 +32,16 @@ final class const ReaderDeclaration(
     ),
     PropertyInducingElement(:final type) || GetterElement(returnType: final type) => switch (type) {
       final InterfaceType type when _configReaderChecker.isExactlyType(type) =>
-          ReaderDeclaration(reference, reference, element, type.typeArguments.single),
+          ReaderDeclaration(reference, reference, element, type.typeArguments.single, name),
       _ => throw _unsupported(element),
     },
     final ExecutableElement function => switch ((function.typeParameters, function.formalParameters, function.returnType)) {
       ([], [], final InterfaceType type) when _configReaderChecker.isExactlyType(type) =>
-          ReaderDeclaration(reference, '$reference()', element, type.typeArguments.single),
+          ReaderDeclaration(reference, '$reference()', element, type.typeArguments.single, name),
       ([], [ final cursor ], final InterfaceType type)
           when cursor.isRequiredPositional && _configCursorChecker.isExactlyType(cursor.type)
               && _configResultChecker.isExactlyType(type) =>
-          ReaderDeclaration(reference, 'ConfigReader($reference)', element, type.typeArguments.single),
+          ReaderDeclaration(reference, 'ConfigReader($reference)', element, type.typeArguments.single, name),
       _ => throw _unsupported(element),
     },
     _ => throw _unsupported(element),
@@ -73,40 +78,100 @@ String typeKey(DartType type) {
   return '${type.element?.library?.uri}#$nonNull';
 }
 
-final class ReaderScope {
-  final Map<Element, String> _references = {};
-  final Map<String, Map<Element, ReaderDeclaration>> _readers = {};
+String generatedReaderName(InterfaceElement schema) =>
+    '${schema.displayName.startsWith('_') ? '_' : ''}\$${schema.displayName}Reader';
 
-  ReaderScope.of(LibraryElement library) {
-    for (final element in _topLevelElements(library)) {
+InvalidGenerationSource nameClash(String name, Iterable<ReaderDeclaration> readers) => InvalidGenerationSource(
+  'reader name \'$name\' is used by multiple readers: ${readers.map((r) => r.location).join(', ')}',
+  element: readers.last.declaration,
+);
+
+final class ReaderScope {
+  final LibraryElement _library;
+  final Map<Element, String> _references = {};
+  final Map<String, Map<Element, ReaderDeclaration>> _defaults = {};
+  final Map<String, Map<Element, ReaderDeclaration>> _named = {};
+
+  ReaderScope.of(this._library) {
+    for (final element in _topLevelElements(_library)) {
       _visit(element.displayName, element);
     }
-    for (final import in library.fragments.expand((f) => f.libraryImports)) {
-      final prefix = switch (import.prefix?.name) {
-        final name? => '$name.',
-        null => '',
-      };
+    for (final import in _imports) {
       for (final MapEntry(:key, :value) in import.namespace.definedNames2.entries) {
-        _visit('$prefix$key', value);
+        _visit('${_prefixOf(import)}$key', value);
       }
     }
   }
 
+  Iterable<LibraryImport> get _imports => _library.fragments.expand((f) => f.libraryImports);
+
   String? referenceTo(Element element) => _references[element];
 
-  List<ReaderDeclaration> readersFor(DartType type) => [ ...?_readers[typeKey(type)]?.values ];
+  List<ReaderDeclaration> readersFor(DartType type) => [ ...?_defaults[typeKey(type)]?.values ];
+
+  ReaderDeclaration? named(String name) => _named[name]?.values.single;
+
+  List<ReaderDeclaration> namedFor(DartType type) => [
+    for (final reader in _named.values.expand((r) => r.values))
+      if (typeKey(reader.readType) == typeKey(type)) reader,
+  ];
+
+  String? generatedReaderOf(InterfaceElement schema) {
+    final name = generatedReaderName(schema);
+    return switch (schema.library) {
+      final library when library == _library => name,
+      _ when name.startsWith('_') => null,
+      final origin => _imports
+          .where((import) => _exposes(import, name, origin))
+          .map((import) => '${_prefixOf(import)}$name')
+          .firstOrNull,
+    };
+  }
 
   void _visit(String reference, Element element) {
     if (element is InterfaceElement) {
       _references.putIfAbsent(element, () => reference);
     }
     for (final declaration in _declarations(element, reference)) {
-      (_readers[typeKey(declaration.readType)] ??= {})[declaration.declaration] ??= declaration;
+      switch (declaration.name) {
+        case final name?:
+          final readers = _named[name] ??= {};
+          readers[declaration.declaration] ??= declaration;
+          if (readers.length > 1) {
+            throw nameClash(name, readers.values);
+          }
+        case null:
+          (_defaults[typeKey(declaration.readType)] ??= {})[declaration.declaration] ??= declaration;
+      }
     }
   }
+
+  static String _prefixOf(LibraryImport import) => switch (import.prefix?.name) {
+    final name? => '$name.',
+    null => '',
+  };
+
+  static bool _exposes(LibraryImport import, String name, LibraryElement origin) =>
+      _allows(import.combinators, name) && switch (import.importedLibrary) {
+        final library? => _exports(library, name, origin, {}),
+        null => false,
+      };
+
+  static bool _exports(LibraryElement library, String name, LibraryElement origin, Set<LibraryElement> visited) =>
+      library == origin || (visited.add(library) && library.fragments.expand((f) => f.libraryExports).any((export) =>
+          _allows(export.combinators, name) && switch (export.exportedLibrary) {
+            final exported? => _exports(exported, name, origin, visited),
+            null => false,
+          }));
+
+  static bool _allows(List<NamespaceCombinator> combinators, String name) => combinators.every((combinator) =>
+      switch (combinator) {
+        ShowElementCombinator(:final shownNames) => shownNames.contains(name),
+        HideElementCombinator(:final hiddenNames) => !hiddenNames.contains(name),
+      });
 }
 
-Future<Map<String, List<ReaderDeclaration>>> globalReaders(BuildStep buildStep) async {
+Future<List<ReaderDeclaration>> globalReaders(BuildStep buildStep) async {
   final resolver = buildStep.resolver;
   final libraries = {
     for (final library in await resolver.libraries.where((l) => !l.isInSdk).toList()) library.uri: library,
@@ -118,11 +183,8 @@ Future<Map<String, List<ReaderDeclaration>>> globalReaders(BuildStep buildStep) 
     }
   }
 
-  final found = <String, List<ReaderDeclaration>>{};
-  for (final library in libraries.values) {
-    for (final declaration in _topLevelElements(library).expand((e) => _declarations(e, e.displayName))) {
-      (found[typeKey(declaration.readType)] ??= []).add(declaration);
-    }
-  }
-  return found;
+  return [
+    for (final library in libraries.values)
+      ..._topLevelElements(library).expand((e) => _declarations(e, e.displayName)),
+  ];
 }
