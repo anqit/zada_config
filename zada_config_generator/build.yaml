@@ -1,0 +1,8 @@
+builders:
+  config_reader:
+    import: 'package:zada_config_generator/builder.dart'
+    builder_factories: [ 'configReaderBuilder' ]
+    build_extensions: { '.dart': [ '.config_reader.g.part' ] }
+    auto_apply: dependents
+    build_to: cache
+    applies_builders: [ 'source_gen:combining_builder' ]
