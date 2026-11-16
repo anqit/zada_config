@@ -1,0 +1,8 @@
+include: ../../analysis_options.yaml
+
+analyzer:
+  errors:
+    invalid_annotation_target: ignore
+    unused_import: ignore
+    undefined_hidden_name: ignore
+    undefined_shown_name: ignore
