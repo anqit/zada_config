@@ -82,10 +82,10 @@ class Flags({ @ConfigKey('is-on') required final bool on, final Uri? link });
 
       expect(output, _code("cursor.at('host').read(ConfigReader.string)"));
       expect(output, _code("cursor.at('port').maybeRead(ConfigReader.integer)"));
-      expect(output, _code("cursor.at('timeout').maybeRead(ConfigReader.number.map((n) => n.toDouble())).map((v) => v ?? 2.5)"));
-      expect(output, _code('Server(\$host.getOrThrow, \$port.getOrThrow, \$timeout.getOrThrow)'));
+      expect(output, _code("cursor.at('timeout').maybeRead(ConfigReader.doubleReader).map((v) => v ?? 2.5)"));
+      expect(output, _code('Server(\$host, \$port, \$timeout,)'));
       expect(output, _code("cursor.at('is-on').read(ConfigReader.boolean)"));
-      expect(output, _code('Flags(on: \$on.getOrThrow, link: \$link.getOrThrow)'));
+      expect(output, _code('Flags(on: \$on, link: \$link)'));
     });
 
     test('nested schemas use their generated reader', () async {
@@ -293,7 +293,7 @@ class Choice {
 }
 ''');
 
-      expect(output, _code('Choice.fromText(\$text.getOrThrow)'));
+      expect(output, _code('Choice.fromText(\$text)'));
     });
 
     test('only one unnamed schema per class', () async {

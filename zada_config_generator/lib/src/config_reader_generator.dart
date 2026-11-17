@@ -52,12 +52,35 @@ final class const ConfigReaderGenerator() extends Generator {
       buffer.writeln('  final ${field.local} = ${field.readExpression};');
     }
     buffer
-      ..writeln('  return ConfigResult.sequence<Object?>([ ${fields.map((f) => f.local).join(', ')} ])')
-      ..writeln('      .map((_) => $call(${fields.map((f) => f.argument).join(', ')}));')
+      ..writeln('  return ${_combine(fields, call)};')
       ..writeln('});');
 
     return buffer.toString();
   }
+
+  /// The result of calling [call] with every field's value, failing with every field's failures.
+  static String _combine(List<_Field> fields, String call) => switch (fields) {
+    [] => 'Success(${_call(fields, call)})',
+    [ final field ] => '${field.local}.map((${field.local}) => ${_call(fields, call)})',
+    _ => '${_zipped(fields)}.map((z) => switch (z) { ${_pattern(fields)} => ${_call(fields, call)}, })',
+  };
+
+  static String _call(List<_Field> fields, String call) =>
+      '$call(${fields.map((field) => field.argument).join(', ')})';
+
+  /// `$a.zip($b).zip($c)` over [fields] in order.
+  static String _zipped(List<_Field> fields) =>
+      fields.fold('', (zipped, field) => switch (zipped) {
+        '' => field.local,
+        _ => '$zipped.zip(${field.local})',
+      });
+
+  /// `((final $a, final $b), final $c)`, destructuring the record built by [_zipped].
+  static String _pattern(List<_Field> fields) =>
+      fields.fold('', (pattern, field) => switch (pattern) {
+        '' => 'final ${field.local}',
+        _ => '($pattern, final ${field.local})',
+      });
 
   static String _describe(
     FormalParameterElement parameter,
@@ -111,8 +134,8 @@ final class const _Field(
   }
 
   String get argument => switch (parameter.isNamed) {
-    true => '${parameter.displayName}: $local.getOrThrow',
-    false => '$local.getOrThrow',
+    true => '${parameter.displayName}: $local',
+    false => local,
   };
 
   static String _escape(String key) => key.replaceAll(r'\', r'\\').replaceAll("'", r"\'").replaceAll(r'$', r'\$');

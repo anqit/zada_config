@@ -127,7 +127,7 @@ List<Reader> builtInReaders(LibraryElement library) {
     for (final (type, expression) in <(DartType, String)>[
       (types.stringType, 'ConfigReader.string'),
       (types.intType, 'ConfigReader.integer'),
-      (types.doubleType, 'ConfigReader.number.map((n) => n.toDouble())'),
+      (types.doubleType, 'ConfigReader.doubleReader'),
       (types.numType, 'ConfigReader.number'),
       (types.boolType, 'ConfigReader.boolean'),
       (core.classes.firstWhere((c) => c.name == 'Uri').thisType, 'ConfigReader.uri'),

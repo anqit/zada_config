@@ -15,7 +15,7 @@ final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor)
         final _Found f => _guarded(f),
         _MissingKey(:final _path, :final _node, :final _unresolved) =>
             Failure.of(MissingFieldFailure(_path, _node, _unresolved)),
-        _WrongType(:final _path, _node :final node, :final _unresolved)
+        _WrongType(:final _path, _node: final node, :final _unresolved)
           || _Null(:final _path, _node: final Config node, :final _unresolved) =>
             Failure.of(WrongTypeFailure(
               _path,
@@ -43,6 +43,8 @@ final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor)
   static final ConfigReader<ConfigScalar<String>> configString = _scalarType<String>(ConfigScalar._stringName);
   static final ConfigReader<ConfigScalar<int>> configInt = _scalarType<int>(ConfigScalar._intName);
   static final ConfigReader<ConfigScalar<num>> configNum = _scalarType<num>(ConfigScalar._numName);
+  static final ConfigReader<ConfigScalar<double>> configDouble =
+      _scalarType<num>(ConfigScalar._doubleName).map((cs) => ConfigScalar._(origins: cs._origins, value: cs.value.toDouble()));
   static final ConfigReader<ConfigScalar<bool>> configBool = _scalarType<bool>(ConfigScalar._boolName);
   static final ConfigReader<ConfigNull> configNull = _nodeType<ConfigNull>(ConfigNull._typeName);
 
@@ -55,6 +57,7 @@ final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor)
   static final ConfigReader<List<dynamic>> rawList = configList.map((list) => list.raw());
   static final ConfigReader<String> string = configString.value;
   static final ConfigReader<int> integer = configInt.value;
+  static final ConfigReader<double> doubleReader = configDouble.value;
   static final ConfigReader<num> number = configNum.value;
   static final ConfigReader<bool> boolean = configBool.value;
   static final ConfigReader<Null> nullReader = configNull.map((_) => null);
@@ -106,6 +109,7 @@ mixin _CursorNavigation {
 
   ConfigResult<String> asString() => read(ConfigReader.string);
   ConfigResult<int> asInteger() => read(ConfigReader.integer);
+  ConfigResult<double> asDouble() => read(ConfigReader.doubleReader);
   ConfigResult<num> asNumber() => read(ConfigReader.number);
   ConfigResult<bool> asBoolean() => read(ConfigReader.boolean);
   ConfigResult<Null> asNull() => read(ConfigReader.nullReader);
@@ -125,6 +129,7 @@ mixin _CursorNavigation {
 
   ConfigResult<String?> maybeString() => maybeRead(ConfigReader.string);
   ConfigResult<int?> maybeInteger() => maybeRead(ConfigReader.integer);
+  ConfigResult<double?> maybeDouble() => maybeRead(ConfigReader.doubleReader);
   ConfigResult<num?> maybeNumber() => maybeRead(ConfigReader.number);
   ConfigResult<bool?> maybeBoolean() => maybeRead(ConfigReader.boolean);
   ConfigResult<Null> maybeNull() => maybeRead(ConfigReader.nullReader);

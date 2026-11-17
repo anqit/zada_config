@@ -160,6 +160,7 @@ final class const ConfigScalar<T extends Object>._({
 }) extends Config {
   static const String _stringName = 'string';
   static const String _intName = 'int';
+  static const String _doubleName = 'double';
   static const String _numName = 'num';
   static const String _boolName = 'bool';
 

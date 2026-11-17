@@ -3,6 +3,7 @@ part of 'config.dart';
 sealed class const ConfigResult<A>() {
   ConfigResult<B> map<B>(B Function(A) f);
   ConfigResult<B> flatMap<B>(ConfigResult<B> Function(A) f);
+  ConfigResult<(A, B)> zip<B>(ConfigResult<B> b);
   ConfigResult<A> mapFailures(ConfigFailure Function(ConfigFailure) f);
 
   A get getOrThrow;
@@ -28,6 +29,9 @@ final class const Success<A>(final A result) extends ConfigResult<A> {
   ConfigResult<B> flatMap<B>(ConfigResult<B> Function(A) f) => f(result);
 
   @override
+  ConfigResult<(A, B)> zip<B>(ConfigResult<B> b) => flatMap((a) => b.map((b) => (a, b)));
+
+  @override
   ConfigResult<A> mapFailures(ConfigFailure Function(ConfigFailure) f) => this;
 
   @override
@@ -44,10 +48,17 @@ final class const Failure<A>._(final IList<ConfigFailure> _failures) extends Con
   List<ConfigFailure> get failures => _failures.unlockView;
 
   @override
-  ConfigResult<B> map<B>(B Function(A) f) => Failure._(_failures);
+  ConfigResult<B> map<B>(B Function(A) f) => _cast();
 
   @override
-  ConfigResult<B> flatMap<B>(ConfigResult<B> Function(A) f) => Failure._(_failures);
+  ConfigResult<B> flatMap<B>(ConfigResult<B> Function(A) f) => _cast();
+
+  @override
+  ConfigResult<(A, B)> zip<B>(ConfigResult<B> b) =>
+      switch (b) {
+        Failure(_failures: final bFailures) => Failure._(_failures.addAll(bFailures)),
+        _ => this,
+      }._cast();
 
   @override
   ConfigResult<A> mapFailures(ConfigFailure Function(ConfigFailure) f) =>
@@ -59,36 +70,28 @@ final class const Failure<A>._(final IList<ConfigFailure> _failures) extends Con
 
   @override
   String toString() => 'Failure(${failures.join('\n')})';
+
+  Failure<B> _cast<B>() => Failure._(_failures);
 }
 
 extension ConfigResults2<A, B> on (ConfigResult<A>, ConfigResult<B>) {
-  ConfigResult<R> mapN<R>(R Function(A, B) f) => switch (this) {
-    (Success(result: final a), Success(result: final b)) => Success(f(a, b)),
-    _ => _combineFailures([ $1, $2, ]),
-  };
+  ConfigResult<R> mapN<R>(R Function(A, B) f) => $1.zip($2).map((z) => f(z.$1, z.$2));
 }
 extension ConfigResults3<A, B, C> on (ConfigResult<A>, ConfigResult<B>, ConfigResult<C>) {
-  ConfigResult<R> mapN<R>(R Function(A, B, C) f) => switch (this) {
-    (Success(result: final a), Success(result: final b), Success(result: final c)) => Success(f(a, b, c)),
-    _ => _combineFailures([ $1, $2, $3, ]),
-  };
+  ConfigResult<R> mapN<R>(R Function(A, B, C) f) =>
+      $1.zip($2).zip($3).map((z) => switch (z) {
+        ((final a, final b), final c) => f(a, b, c),
+      });
 }
 extension ConfigResults4<A, B, C, D> on (ConfigResult<A>, ConfigResult<B>, ConfigResult<C>, ConfigResult<D>) {
-  ConfigResult<R> mapN<R>(R Function(A, B, C, D) f) => switch (this) {
-    (Success(result: final a), Success(result: final b), Success(result: final c), Success(result: final d)) =>
-        Success(f(a, b, c, d)),
-    _ => _combineFailures([ $1, $2, $3, $4, ]),
-  };
+  ConfigResult<R> mapN<R>(R Function(A, B, C, D) f) =>
+      $1.zip($2).zip($3).zip($4).map((z) => switch (z) {
+        (((final a, final b), final c), final d) => f(a, b, c, d),
+      });
 }
 extension ConfigResults5<A, B, C, D, E> on (ConfigResult<A>, ConfigResult<B>, ConfigResult<C>, ConfigResult<D>, ConfigResult<E>) {
-  ConfigResult<R> mapN<R>(R Function(A, B, C, D, E) f) => switch (this) {
-    (Success(result: final a), Success(result: final b), Success(result: final c), Success(result: final d), Success(result: final e)) =>
-        Success(f(a, b, c, d, e)),
-    _ => _combineFailures([ $1, $2, $3, $4, $5, ]),
-  };
+  ConfigResult<R> mapN<R>(R Function(A, B, C, D, E) f) =>
+      $1.zip($2).zip($3).zip($4).zip($5).map((z) => switch (z) {
+        ((((final a, final b), final c), final d), final e) => f(a, b, c, d, e),
+      });
 }
-Failure<A> _combineFailures<A>(List<ConfigResult<Object?>> results) =>
-    Failure(_failuresOf(results));
-List<ConfigFailure> _failuresOf(List<ConfigResult<Object?>> results) => [
-  for (final Failure(:failures) in results.whereType<Failure<Object?>>()) ...failures,
-];
