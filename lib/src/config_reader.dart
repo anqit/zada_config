@@ -1,59 +1,88 @@
 part of 'config.dart';
 
-enum ConfigDefaultBehavior {
+enum ConfigFallbackBehavior {
+  never,
   /// fallback when the cursor is at a path that doesn't exist
   whenMissing,
   /// fallback when the cursor points to null (or the path doesn't exist)
   whenNull,
   /// fallback when missing, null, or on any other read failure
   whenInvalid,
+  ;
+
+  bool get fallbackOnMissing => switch (this) {
+      .whenMissing || .whenNull || .whenInvalid => true,
+      .never => false,
+    };
+
+  bool get fallbackOnNull => switch (this) {
+      .whenNull || .whenInvalid => true,
+      .never || .whenMissing => false,
+    };
+
+  bool get fallbackOnFailure => switch (this) {
+      .whenInvalid => true,
+      .never || .whenMissing || .whenNull => false,
+    };
+
+  bool get resolvesUnresolved => switch (this) {
+      .whenMissing || .whenNull || .whenInvalid => true,
+      .never => false,
+    };
 }
 
 final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor) _read) {
   ConfigReader(ConfigResult<A> Function(ConfigCursor) read) : this._((cursor) =>
       switch (cursor) {
         _Found f => read(f),
-        _MissingKey m => Failure.of(MissingFieldFailure(m._path, m._node, m._unresolved)),
-        _Nonexistent n => _wrongOrMissingParent(n._path, n._node, n._unresolved),
-        _WrongType w => _wrongOrMissingParent(w._path, w._node, w._unresolved),
+        _Unresolved u => _unresolvedFailure(u),
       }
   );
 
   ConfigReader.attempt(A Function(ConfigCursor) f) : this((c) => Success(f(c)));
 
   ConfigReader<B> map<B>(B Function(A) f) => ConfigReader._((c) => this(c).map(f));
-  ConfigReader<B> mapWithCursor<B>(B Function(ConfigCursor, A) f) => ConfigReader._((c) => this(c).map((a) => f(c, a)));
-  ConfigReader<B> flatMap<B>(ConfigReader<B> Function(A) f) => ConfigReader._((c) => this(c).flatMap((a) => f(a)(c)));
-  ConfigReader<B> mapResult<B>(ConfigResult<B> Function(A) f) => ConfigReader._((c) => this(c).flatMap(f));
+  ConfigReader<B> mapWithCursor<B>(B Function(ConfigCursor, A) f) =>
+      ConfigReader._((c) => this(c).map((a) => f(c, a)));
+  ConfigReader<B> flatMap<B>(ConfigReader<B> Function(A) f) =>
+      ConfigReader._((c) => this(c).flatMap((a) => f(a)(c)));
+  ConfigReader<B> mapResult<B>(ConfigResult<B> Function(A) f) =>
+      ConfigReader._((c) => this(c).flatMap(f));
+  ConfigReader<B> mapResultWithCursor<B>(ConfigResult<B> Function(ConfigCursor, A) f) =>
+      ConfigReader._((c) => this(c).flatMap((a) => f(c, a)));
 
-  ConfigReader<A?> get nullable => ConfigReader._((cursor) =>
+  ConfigReader<A> get notNullNode => ConfigReader._((cursor) =>
       switch (cursor) {
-        _Found(_node: ConfigNull()) => Success(null),
+        final c when c.isNull => _nullFailure(c),
         _ => this(cursor),
-      }
-  );
-  ConfigReader<A?> get optional => withNullableDefault(null);
+      });
 
-  ConfigReader<A?> withNullableDefault(A? fallback, { ConfigDefaultBehavior useFallback = .whenMissing }) =>
+  ConfigReader<A?> withNullableDefault(A? fallback, { ConfigFallbackBehavior fallbackWhen = .whenMissing }) =>
       ConfigReader._((cursor) =>
-          switch ((cursor, useFallback)) {
-            (_MissingKey() || _Nonexistent(), _) => Success(fallback),
-            (_Found(_node: ConfigNull()), .whenMissing) => Success(null),
-            (_Found(_node: ConfigNull()), .whenNull || .whenInvalid) => Success(fallback),
-            _ => switch ((this(cursor), useFallback)) {
-                  (Success(result: null), .whenNull || .whenInvalid) || (Failure(), .whenInvalid) => Success(fallback),
-                  (final r, _) => r,
-                },
-          }
-      );
+          switch (cursor) {
+            final c when c.isNull =>
+                Success(fallbackWhen.fallbackOnNull ? fallback : null),
+            _MissingKey() || _Nonexistent() when fallbackWhen.fallbackOnMissing =>
+                Success(fallback),
+            _WrongType() when fallbackWhen.fallbackOnFailure => Success(fallback),
+            final _Unresolved u when fallbackWhen.resolvesUnresolved => _unresolvedFailure(u),
+            _ =>
+            switch (this(cursor)) {
+              Success(result: null) when fallbackWhen.fallbackOnNull => Success(fallback),
+              Failure() when fallbackWhen.fallbackOnFailure => Success(fallback),
+              final result => result,
+            },
+          });
+
+  ConfigReader<A?> get nullable => withNullableDefault(null, fallbackWhen: .never);
+  ConfigReader<A?> get optional => withNullableDefault(null);
 
   ConfigResult<A> call(ConfigCursor cursor) {
     try {
       return _read(cursor);
     } on Exception catch (e, stack) {
       return switch (e) {
-        ConfigException(:final errors?) when errors.isNotEmpty =>
-            Failure(errors),
+        ConfigException(:final errors?) when errors.isNotEmpty => Failure(errors),
         _ => Failure.of(ReadFailure(cursor._path, cursor._node, e, stack)),
       };
     }
@@ -106,47 +135,47 @@ final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor)
   static ConfigReader<ConfigScalar<T>> _scalarType<T extends Object>(String expectedName) =>
       ConfigReader((cursor) =>
           switch (cursor) {
-            _Found(_node: ConfigScalar(value: final T t, :final _origins)) => Success(ConfigScalar<T>._(value: t, origins: _origins)),
-            ConfigCursor(:final _path, :final _node) => Failure.of(WrongTypeFailure(_path, _node, expectedName)),
+            _Found(_node: ConfigScalar(value: final T t, :final _origins)) =>
+                Success(ConfigScalar<T>._(value: t, origins: _origins)),
+            ConfigCursor(:final _path, :final _node) =>
+                Failure.of(WrongTypeFailure(_path, _node, expectedName)),
       });
 
   static ConfigResult<A> Function(B, ConfigCursor) _readPair<A, B>(ConfigResult<A> Function(B, ConfigCursor) f) =>
       (b, cursor) => ConfigReader((c) => f(b, c))(cursor);
 
-  static ConfigResult<A> _wrongOrMissingParent<A>(ConfigPath path, Config node, ConfigPath unresolved) =>
-      Failure.of(WrongTypeFailure(
-          path,
-          node,
-          unresolved._path.first is _KeySegment ? ConfigMap._typeName : ConfigList._typeName,
-          unresolved,
-      ));
+  static ConfigResult<Never> _unresolvedFailure(_Unresolved cursor) =>
+      Failure.of(switch (cursor) {
+        _MissingKey(:final _path, :final _node, :final _unresolved) =>
+            MissingFieldFailure(_path, _node, _unresolved),
+        _WrongType(:final _path, :final _node, :final _unresolved) ||
+        _Nonexistent(:final _path, :final Config _node, :final _unresolved) =>
+            WrongTypeFailure(
+              _path,
+              _node,
+              _unresolved._path.first is _KeySegment ? ConfigMap._typeName : ConfigList._typeName,
+              _unresolved,
+            ),
+      });
+
+  static ConfigResult<Never> _nullFailure(ConfigCursor cursor) => switch (cursor) {
+    final _Unresolved u => _unresolvedFailure(u),
+    final c when c.isNull => Failure.of(WrongTypeFailure(c._path, c._node, 'non-null')),
+    final c => Failure.of(InvalidValueFailure(c._path, c._node, 'read null')),
+  };
 }
-extension ConfigReaderDefaultExtensions<A extends Object> on ConfigReader<A> {
-  ConfigReader<A> withDefault(A fallback, { ConfigDefaultBehavior useFallback = .whenMissing }) =>
-      ConfigReader._((cursor) =>
-          switch ((cursor, useFallback)) {
-            (_MissingKey() || _Nonexistent(), _) ||
-            (_Found(_node: ConfigNull()), .whenNull || .whenInvalid) => Success(fallback),
-            _ => switch ((this(cursor), useFallback)) {
-                  (Failure(), .whenInvalid) => Success(fallback),
-                  (final result, _) => result,
-                },
-          }
-      );
-}
-extension ConfigReaderNullableDefaultExtensions<A> on ConfigReader<A?> {
-  ConfigReader<A> ifNull(A fallback, { bool fallbackOnFailure = true, }) =>
-      ConfigReader._((cursor) =>
-          switch (cursor) {
-            _MissingKey() || _Nonexistent() || _Found(_node: ConfigNull()) =>
-                Success(fallback),
-            _ => switch ((this(cursor), fallbackOnFailure)) {
-                  (Success(:final result), _) => Success(result ?? fallback),
-                  (Failure(), true) => Success(fallback),
-                  (final Failure<A?> f, _) => f._cast(),
-                },
-          }
-      );
+extension ConfigReaderNullableDefaultExtensions<A extends Object> on ConfigReader<A?> {
+  ConfigReader<A> withDefault(A fallback, { ConfigFallbackBehavior fallbackWhen = .whenMissing }) =>
+      withNullableDefault(fallback, fallbackWhen: fallbackWhen).notNullValue;
+  ConfigReader<A> orElse(A fallback) => withDefault(fallback, fallbackWhen: .whenInvalid);
+  ConfigReader<A> ifNull(A fallback) => withDefault(fallback, fallbackWhen: .whenNull);
+  ConfigReader<A> get notNull => notNullNode.notNullValue;
+  ConfigReader<A> get notNullValue =>
+      mapResultWithCursor((cursor, a) =>
+          switch (a) {
+            A a => Success(a),
+            null => ConfigReader._nullFailure(cursor),
+          });
 }
 
 extension ConfigScalarExtensions<T extends Object> on ConfigReader<ConfigScalar<T>> {
@@ -238,7 +267,7 @@ sealed class const ConfigCursor() with _CursorNavigation {
 
   ConfigCursor _step(_ConfigSegment segment);
 }
-final class const _Found(@override final ConfigPath _path, @override final Config _node)
+final class const _Found(@override final ConfigPath _path, @override final Config _node,)
     extends ConfigCursor {
   @override bool get isNull => switch (_node) {
     ConfigNull() => true,
@@ -263,18 +292,28 @@ final class const _Found(@override final ConfigPath _path, @override final Confi
       };
 
 }
-final class const _Nonexistent(@override final ConfigPath _path, @override final ConfigNull _node, final ConfigPath _unresolved)
-    extends ConfigCursor {
+sealed class const _Unresolved(final ConfigPath _unresolved) extends ConfigCursor;
+final class const _Nonexistent(
+  @override final ConfigPath _path,
+  @override final ConfigNull _node,
+  super.unresolved,
+) extends _Unresolved {
   @override ConfigCursor _step(_ConfigSegment segment) =>
       _Nonexistent(_path, _node, _unresolved._atSegment(segment));
 }
-final class const _MissingKey(@override final ConfigPath _path, @override final Config _node, final ConfigPath _unresolved)
-    extends ConfigCursor {
+final class const _MissingKey(
+  @override final ConfigPath _path,
+  @override final Config _node,
+  super.unresolved,
+) extends _Unresolved {
   @override ConfigCursor _step(_ConfigSegment segment) =>
       _MissingKey(_path, _node, _unresolved._atSegment(segment));
 }
-final class const _WrongType(@override final ConfigPath _path, @override final Config _node, final ConfigPath _unresolved)
-    extends ConfigCursor {
+final class const _WrongType(
+  @override final ConfigPath _path,
+  @override final Config _node,
+  super.unresolved,
+) extends _Unresolved {
   @override ConfigCursor _step(_ConfigSegment segment) =>
       _WrongType(_path, _node, _unresolved._atSegment(segment));
 }

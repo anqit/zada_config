@@ -18,6 +18,7 @@ dependencies:
 
 dev_dependencies:
   lints: ^6.1.0
+  test: ^1.33.0
 
 workspace:
   - zada_config_generator

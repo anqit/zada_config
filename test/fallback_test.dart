@@ -1,0 +1,115 @@
+import 'package:test/test.dart';
+import 'package:zada_config/zada_config.dart';
+
+const _config = {
+  'present': 5,
+  'null': null,
+  'string': 'abc',
+  'scalarParent': 7,
+  'nullParent': null,
+};
+
+/// The paths each matrix row is read at, in column order.
+const _paths = [ 'present', 'null', 'string', 'missing', 'nullParent.child', 'scalarParent.child' ];
+
+Future<ConfigResult<A>> _readAt<A>(ConfigReader<A> reader, String path, [ Map<String, dynamic> config = _config ]) =>
+    ConfigSource.fromMap(config).read(ConfigReader((cursor) => cursor.at(path).read(reader)));
+
+Matcher _ok(Object? value) => isA<Success<Object?>>().having((s) => s.result, 'result', value);
+
+Matcher _fails<F extends ConfigFailure>([ Object? message ]) => isA<Failure<Object?>>().having(
+  (f) => f.failures,
+  'failures',
+  [ isA<F>().having((f) => f.toString(), 'message', message ?? anything) ],
+);
+
+final _missing = _fails<MissingFieldFailure>();
+final _wrongType = _fails<WrongTypeFailure>();
+
+void _matrix(String name, ConfigReader<Object?> reader, List<Matcher> expected) {
+  group(name, () {
+    for (final (i, path) in _paths.indexed) {
+      test(path, () async => expect(await _readAt(reader, path), expected[i]));
+    }
+  });
+}
+
+void main() {
+  final integer = ConfigReader.integer;
+
+  group('fallback matrix', () {
+    //                                                                   present  null           string       missing   nullParent   scalarParent
+    _matrix('nullable', integer.nullable,                             [ _ok(5), _ok(null),     _wrongType,  _missing, _wrongType,  _wrongType ]);
+    _matrix('optional', integer.optional,                             [ _ok(5), _ok(null),     _wrongType,  _ok(null), _ok(null),  _wrongType ]);
+    _matrix('withNullableDefault', integer.withNullableDefault(9),    [ _ok(5), _ok(null),     _wrongType,  _ok(9),   _ok(9),      _wrongType ]);
+    _matrix('withNullableDefault whenNull',
+        integer.withNullableDefault(9, fallbackWhen: .whenNull),      [ _ok(5), _ok(9),        _wrongType,  _ok(9),   _ok(9),      _wrongType ]);
+    _matrix('withNullableDefault whenInvalid',
+        integer.withNullableDefault(9, fallbackWhen: .whenInvalid),   [ _ok(5), _ok(9),        _ok(9),      _ok(9),   _ok(9),      _ok(9) ]);
+    _matrix('withDefault', integer.withDefault(9),                    [ _ok(5), _wrongType,    _wrongType,  _ok(9),   _ok(9),      _wrongType ]);
+    _matrix('withDefault never',
+        integer.withDefault(9, fallbackWhen: .never),                 [ _ok(5), _wrongType,    _wrongType,  _missing, _wrongType,  _wrongType ]);
+    _matrix('ifNull', integer.ifNull(9),                              [ _ok(5), _ok(9),        _wrongType,  _ok(9),   _ok(9),      _wrongType ]);
+    _matrix('orElse', integer.orElse(9),                              [ _ok(5), _ok(9),        _ok(9),      _ok(9),   _ok(9),      _ok(9) ]);
+    _matrix('notNull', integer.notNull,                               [ _ok(5), _wrongType,    _wrongType,  _missing, _wrongType,  _wrongType ]);
+    _matrix('notNullNode', integer.notNullNode,                       [ _ok(5), _wrongType,    _wrongType,  _missing, _wrongType,  _wrongType ]);
+    _matrix('notNullValue', integer.notNullValue,                     [ _ok(5), _wrongType,    _wrongType,  _missing, _wrongType,  _wrongType ]);
+  });
+
+  group('null handling', () {
+    final noneForNull = ConfigReader.configNull.map((_) => 0);
+    final nullForFive = integer.map<int?>((i) => i == 5 ? null : i);
+
+    test('an explicit null never runs the wrapped reader', () async {
+      expect(await _readAt(noneForNull, 'null'), _ok(0));
+      expect(await _readAt(noneForNull.optional, 'null'), _ok(null));
+      expect(await _readAt(noneForNull.ifNull(9), 'null'), _ok(9));
+    });
+
+    test('notNullNode rejects the config null and keeps the reader\'s null', () async {
+      expect(await _readAt(noneForNull.notNullNode, 'null'), _fails<WrongTypeFailure>(contains('expected non-null, found null')));
+      expect(await _readAt(nullForFive.notNullNode, 'present'), _ok(null));
+    });
+
+    test('notNullValue keeps the reader\'s reading of null and rejects a null result', () async {
+      expect(await _readAt(noneForNull.notNullValue, 'null'), _ok(0));
+      expect(await _readAt(nullForFive.notNullValue, 'present'), _fails<InvalidValueFailure>(contains('read null')));
+    });
+
+    test('notNull rejects both', () async {
+      expect(await _readAt(noneForNull.notNull, 'null'), _wrongType);
+      expect(await _readAt(nullForFive.notNull, 'present'), _fails<InvalidValueFailure>());
+    });
+
+    test('a null left by the mode fails a non-null default', () async {
+      expect(await _readAt(nullForFive.withDefault(9), 'present'), _fails<InvalidValueFailure>());
+      expect(await _readAt(nullForFive.ifNull(9), 'present'), _ok(9));
+    });
+  });
+
+  group('stacking', () {
+    test('the outermost combinator decides cursor states', () async {
+      expect(await _readAt(integer.withDefault(1).withDefault(2), 'missing'), _ok(2));
+      expect(await _readAt(integer.optional.withDefault(2, fallbackWhen: .whenNull), 'null'), _ok(2));
+      expect(await _readAt(integer.optional.withDefault(2), 'scalarParent.child'), _wrongType);
+    });
+
+    test('read results pass through inner to outer', () async {
+      expect(await _readAt(integer.orElse(1).optional, 'string'), _ok(1));
+      expect(await _readAt(integer.orElse(1).withDefault(2), 'missing'), _ok(2));
+    });
+
+    test('never hands dead cursors to the wrapped reader', () async {
+      expect(await _readAt(integer.optional.nullable, 'missing'), _ok(null));
+      expect(await _readAt(integer.optional.nullable, 'nullParent.child'), _ok(null));
+      expect(await _readAt(integer.optional.nullable, 'null'), _ok(null));
+    });
+
+    test('a null from a dead cursor reports the requested path', () async {
+      final strict = integer.optional.withDefault(9, fallbackWhen: .never);
+
+      expect(await _readAt(strict, 'missing'), _fails<MissingFieldFailure>(contains('.missing')));
+      expect(await _readAt(strict, 'nullParent.child'), _fails<WrongTypeFailure>(contains('.nullParent.child')));
+    });
+  });
+}
