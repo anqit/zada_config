@@ -1,6 +1,4 @@
 import 'package:analyzer/dart/element/element.dart';
-import 'package:analyzer/dart/element/nullability_suffix.dart';
-import 'package:analyzer/dart/element/type.dart';
 import 'package:analyzer/dart/element/type_system.dart';
 import 'package:build/build.dart';
 import 'package:glob/glob.dart';
@@ -72,7 +70,7 @@ final class ReaderScope {
       for (final visible in _visible.values)
         if (visible.reader.name == null && accepts(_typeSystem, parameter, visible.reader)) visible,
     ];
-    final preferNullable = parameter.type.nullabilitySuffix == NullabilitySuffix.question;
+    final preferNullable = _typeSystem.isNullable(parameter.type);
     return [ preferNullable, !preferNullable ]
         .map((nullable) => matching.where((v) => v.reader.nullable == nullable).toList())
         .firstWhere((readers) => readers.isNotEmpty, orElse: () => const []);
@@ -107,34 +105,16 @@ final class ReaderScope {
 bool accepts(TypeSystem typeSystem, FormalParameterElement parameter, Reader reader) {
   final type = typeSystem.promoteToNonNull(parameter.type);
   return typeSystem.isSubtypeOf(reader.type, type) && typeSystem.isSubtypeOf(type, reader.type)
-      && (!reader.nullable || _acceptsNull(parameter));
+      && (!reader.nullable || _acceptsNull(parameter, typeSystem));
 }
 
 /// Whether [reader] can be selected by name for [parameter].
 bool fits(TypeSystem typeSystem, FormalParameterElement parameter, Reader reader) =>
     typeSystem.isSubtypeOf(reader.type, typeSystem.promoteToNonNull(parameter.type))
-        && (!reader.nullable || _acceptsNull(parameter));
+        && (!reader.nullable || _acceptsNull(parameter, typeSystem));
 
-bool _acceptsNull(FormalParameterElement parameter) =>
-    parameter.type.nullabilitySuffix == NullabilitySuffix.question || parameter.hasDefaultValue;
-
-final _builtIns = Expando<List<Reader>>();
-
-List<Reader> builtInReaders(LibraryElement library) {
-  final types = library.typeProvider;
-  final core = types.objectType.element.library;
-  return _builtIns[core] ??= [
-    for (final (type, expression) in <(DartType, String)>[
-      (types.stringType, 'ConfigReader.string'),
-      (types.intType, 'ConfigReader.integer'),
-      (types.doubleType, 'ConfigReader.doubleReader'),
-      (types.numType, 'ConfigReader.number'),
-      (types.boolType, 'ConfigReader.boolean'),
-      (core.classes.firstWhere((c) => c.name == 'Uri').thisType, 'ConfigReader.uri'),
-    ])
-      Reader(type, false, null, expression, '', ReaderShape.value, '$expression (built in)'),
-  ];
-}
+bool _acceptsNull(FormalParameterElement parameter, TypeSystem typeSystem) =>
+    typeSystem.isNullable(parameter.type) || parameter.hasDefaultValue;
 
 /// Every valid reader declared in the package being built and the libraries it depends on.
 Future<List<Reader>> globalReaders(BuildStep buildStep) async {

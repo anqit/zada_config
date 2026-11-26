@@ -191,9 +191,9 @@ class Inner(final int value);
       final error = await _errorOf('hidden_by_combinators_are_reported');
 
       expect(error, contains(
-        r'inner (Inner): not in scope; found $InnerReader (generated for Inner.new) in package:a/inner.dart, import it here',
+        r'inner (Inner): not in scope; found Inner in package:a/inner.dart, import it here',
       ));
-      expect(error, contains(r'other (Other): not in scope; found $OtherReader (generated for Other.new) in package:a/other.dart'));
+      expect(error, contains(r'other (Other): not in scope; found Other in package:a/other.dart'));
     });
   });
 
@@ -260,7 +260,7 @@ class Inner {
 
       final unnamed = await _errorOf('class_and_constructor_both_unnamed');
 
-      expect(unnamed, contains('only one unnamed @ConfigSchema is allowed for Inner; name the others'));
+      expect(unnamed, contains('multiple unnamed readers for Inner: Inner in package:a/schema.dart, Inner in package:a/schema.dart'));
 
       final clash = await _errorOf('class_and_constructor_same_name');
 
@@ -299,7 +299,74 @@ class Choice {
     test('only one unnamed schema per class', () async {
       final error = await _errorOf('only_one_unnamed_schema_per_class');
 
-      expect(error, contains('only one unnamed @ConfigSchema is allowed for Choice; name the others'));
+      expect(error, contains(
+        'multiple unnamed readers for Choice: Choice.a in package:a/schema.dart, Choice.b in package:a/schema.dart; '
+        'either remove redundant @ConfigSchema annotations or give them names to uniquely identify them',
+      ));
+    });
+
+    test('several constructors need an annotation, even if only one is generative', () async {
+      final error = await _errorOf('several_constructors_need_an_annotation');
+
+      expect(error, contains('@ConfigSchema class Token needs a primary, unnamed, or only constructor'));
+    });
+
+    test('an abstract class uses its factory over a generative constructor', () async {
+      final output = await _generated('''
+@ConfigSchema()
+abstract class Base {
+  Base(this.value);
+
+  factory Base.parse(String raw) => _Impl(raw.trim());
+
+  final String value;
+}
+
+class _Impl extends Base {
+  _Impl(super.value);
+}
+''');
+
+      expect(output, _code('Base.parse(\$raw)'));
+    });
+
+    test('an abstract class uses its unnamed redirecting factory', () async {
+      final output = await _generated('''
+@ConfigSchema()
+abstract class Server {
+  const Server._();
+
+  const factory Server(String host) = _Server;
+
+  String get host;
+}
+
+class _Server extends Server {
+  const _Server(this.host) : super._();
+
+  @override
+  final String host;
+}
+''');
+
+      expect(output, _code('Server(\$host)'));
+    });
+
+    test('a sealed class uses its factory', () async {
+      final output = await _generated('''
+@ConfigSchema()
+sealed class Shape {
+  factory Shape(int sides) => _Polygon(sides);
+}
+
+final class _Polygon implements Shape {
+  _Polygon(this.sides);
+
+  final int sides;
+}
+''');
+
+      expect(output, _code('Shape(\$sides)'));
     });
   });
 
@@ -507,11 +574,18 @@ class Uses(@ConfigKey.reader('port') final int? port, [ @ConfigKey.reader('port'
     test('@ConfigSchema outside a class', () async {
       final error = await _errorOf('configschema_outside_a_class');
 
-      expect(error, contains('@ConfigSchema must annotate a class, a constructor, or a reader'));
+      expect(error, contains('@ConfigSchema must annotate a class, a constructor, a builder function, or a reader'));
     });
 
     test('@ConfigSchema on an abstract class without a factory', () async {
       final error = await _errorOf('configschema_on_an_abstract_class_without_a_factory');
+
+      expect(error, contains('@ConfigSchema class Base needs a primary, unnamed, or only constructor'
+          ' (factories only, since Base is abstract)'));
+    });
+
+    test('@ConfigSchema on a generative constructor of an abstract class', () async {
+      final error = await _errorOf('configschema_on_a_generative_constructor_of_an_abstract_class');
 
       expect(error, contains('@ConfigSchema on abstract class Base needs a factory constructor'));
     });
@@ -525,13 +599,125 @@ class Uses(@ConfigKey.reader('port') final int? port, [ @ConfigKey.reader('port'
     test('@ConfigKey outside a schema constructor', () async {
       final error = await _errorOf('configkey_outside_a_schema_constructor');
 
-      expect(error, contains('@ConfigKey must annotate a parameter of a @ConfigSchema constructor'));
+      expect(error, contains('@ConfigKey must annotate a parameter of a @ConfigSchema constructor or function'));
     });
 
     test('@ConfigKey on a non-schema constructor of a schema class', () async {
       final error = await _errorOf('configkey_on_a_non_schema_constructor_of_a_schema_class');
 
-      expect(error, contains('@ConfigKey must annotate a parameter of a @ConfigSchema constructor'));
+      expect(error, contains('@ConfigKey must annotate a parameter of a @ConfigSchema constructor or function'));
+    });
+
+    test('@ConfigSchema applied twice', () async {
+      final error = await _errorOf('configschema_applied_twice');
+
+      expect(error, contains('@ConfigSchema can only be applied once'));
+    });
+
+    test('@ConfigKey applied twice', () async {
+      final error = await _errorOf('configkey_applied_twice');
+
+      expect(error, contains('@ConfigKey can only be applied once'));
+    });
+  });
+
+  group('function builders', () {
+    test('top-level functions and static methods build schemas', () async {
+      final output = await _generated('''
+class Server(final String host, final int port);
+
+@ConfigSchema()
+Server localServer(int port) => Server('localhost', port);
+
+class Servers {
+  @ConfigSchema(name: 'remote')
+  static Server remote(String host, int port) => Server(host, port);
+}
+
+@ConfigSchema()
+class Uses(final Server local, @ConfigKey.reader('remote') final Server remote);
+''');
+
+      expect(output, _code(r'final ConfigReader<Server> $ServerReader = ConfigReader((cursor) {'));
+      expect(output, _code(r'localServer($port)'));
+      expect(output, _code(r'final ConfigReader<Server> $ServerReader$remote = ConfigReader((cursor) {'));
+      expect(output, _code(r'Servers.remote($host, $port)'));
+      expect(output, _code(r"cursor.at('local').read($ServerReader)"));
+      expect(output, _code(r"cursor.at('remote').read($ServerReader$remote)"));
+    });
+
+    test('a nullable builder generates a nullable reader', () async {
+      final output = await _generated('''
+class Server(final String host);
+
+@ConfigSchema()
+Server? maybeServer([ String? host ]) => host == null ? null : Server(host);
+
+@ConfigSchema()
+class Uses([ final Server? backup ]);
+''');
+
+      expect(output, _code(r'final ConfigReader<Server?> $ServerReader = ConfigReader((cursor) {'));
+      expect(output, _code(r"cursor.at('backup').read($ServerReader.optional)"));
+    });
+
+    test('generic classes and functions are rejected', () async {
+      final error = await _errorOf('generic_schemas_are_rejected');
+
+      expect(error, contains("@ConfigSchema can't generate a reader for generic Box"));
+      expect(error, contains("@ConfigSchema can't generate a reader from generic listOf"));
+    });
+
+    test('builders must be synchronous and return a class type', () async {
+      final error = await _errorOf('builders_must_be_synchronous_and_return_a_class');
+
+      expect(error, contains('@ConfigSchema builder fetchServer must be synchronous'));
+      expect(error, contains('@ConfigSchema builder pair must return a class type, not (String, int)'));
+    });
+
+    test('members of an unnamed extension are rejected', () async {
+      final error = await _errorOf('unnamed_extension_members_are_rejected');
+
+      expect(error, contains("@ConfigSchema can't be used on members of an unnamed extension; name the extension"));
+    });
+  });
+
+  group('uniqueness', () {
+    test('unnamed readers for one type clash', () async {
+      final error = await _errorOf('unnamed_readers_for_one_type_clash');
+
+      expect(error, contains(
+        'multiple unnamed readers for Inner: Inner in package:a/schema.dart, innerReader in package:a/schema.dart; '
+        'either remove redundant @ConfigSchema annotations or give them names to uniquely identify them',
+      ));
+    });
+
+    test('a class and a function schema clash when unnamed', () async {
+      final error = await _errorOf('a_class_and_a_function_schema_clash_when_unnamed');
+
+      expect(error, contains('multiple unnamed readers for Server: Server in package:a/schema.dart, localServer in package:a/schema.dart'));
+    });
+
+    test('unnamed readers clash with built-ins', () async {
+      final error = await _errorOf('unnamed_readers_clash_with_built_ins');
+
+      expect(error, contains(
+        'multiple unnamed readers for int: ConfigReader.integer (built in), parsePort in package:a/schema.dart, '
+        'lenientInt in package:a/schema.dart; '
+        'either remove redundant @ConfigSchema annotations or give them names to uniquely identify them',
+      ));
+    });
+
+    test('generated names clash with declared readers', () async {
+      final error = await _errorOf('generated_names_clash_with_declared_readers');
+
+      expect(error, contains(r'$ServerReader is declared by multiple readers: Server in package:a/schema.dart, $ServerReader in package:a/schema.dart'));
+    });
+
+    test('generated names clash across types', () async {
+      final error = await _errorOf('generated_names_clash_across_types');
+
+      expect(error, contains(r'$AReader$bReader$c is declared by multiple readers'));
     });
   });
 
@@ -563,7 +749,7 @@ class Uses(@ConfigKey.reader('port') final int? port, [ @ConfigKey.reader('port'
 
       expect(error, contains('2 @ConfigSchema problems'));
       expect(error, contains('@ConfigSchema must annotate a class, a constructor, a ConfigReader<T>'));
-      expect(error, contains('@ConfigSchema must annotate a class, a constructor, or a reader'));
+      expect(error, contains('@ConfigSchema must annotate a class, a constructor, a builder function, or a reader'));
     });
 
     test('a reader declared elsewhere is suggested', () async {

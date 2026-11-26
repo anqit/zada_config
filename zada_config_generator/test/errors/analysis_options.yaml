@@ -6,3 +6,4 @@ analyzer:
     unused_import: ignore
     undefined_hidden_name: ignore
     undefined_shown_name: ignore
+    unused_element: ignore

@@ -1,7 +1,5 @@
 import 'package:zada_config/zada_config.dart';
-
-@ConfigSchema()
-final ConfigReader<int> lenientInt = ConfigReader.integer;
+import 'readers.dart';
 
 @ConfigSchema()
 class Uses(final int value);

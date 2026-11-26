@@ -1,5 +1,4 @@
 import 'package:analyzer/dart/element/element.dart';
-import 'package:analyzer/dart/element/nullability_suffix.dart';
 import 'package:analyzer/dart/element/type_system.dart';
 import 'package:build/build.dart';
 import 'package:source_gen/source_gen.dart';
@@ -22,37 +21,37 @@ final class const ConfigReaderGenerator() extends Generator {
   ].join('\n\n');
 
   static Future<String> _generate(Schema schema, ReaderScope scope, BuildStep buildStep) async {
-    final className = schema.element.displayName;
-    final lookups = [ for (final parameter in schema.constructor.formalParameters) (parameter, scope.lookup(parameter)) ];
+    final typeSystem = schema.builder.library.typeSystem;
+    final lookups = [ for (final parameter in schema.builder.formalParameters) (parameter, scope.lookup(parameter)) ];
 
     final unresolved = lookups.where((l) => l.$2 is! Found).toList();
     if (unresolved.isNotEmpty) {
       final global = await globalReaders(buildStep);
-      final typeSystem = schema.element.library.typeSystem;
       throw InvalidGenerationSource(
         [
-          '$className: ${unresolved.length} ${unresolved.length == 1 ? 'parameter has' : 'parameters have'} no reader',
+          '${schema.invocation}: ${unresolved.length} ${unresolved.length == 1 ? 'parameter has' : 'parameters have'} no reader',
           for (final (parameter, lookup) in unresolved) '  ${_describe(parameter, lookup, scope, global, typeSystem)}',
         ].join('\n'),
-        element: schema.constructor,
+        element: schema.builder,
       );
     }
 
     final fields = [
-      for (final (parameter, lookup) in lookups) _Field(parameter, keyOf(parameter), (lookup as Found).reader.expression),
+      for (final (parameter, lookup) in lookups)
+        _Field(
+          parameter,
+          keyOf(parameter),
+          (lookup as Found).reader.expression,
+          typeSystem.isNullable(parameter.type),
+        ),
     ];
-    final call = switch (schema.constructor.name) {
-      null || 'new' => className,
-      final name => '$className.$name',
-    };
-
     final buffer = StringBuffer()
-      ..writeln('final ConfigReader<$className> ${schema.readerName} = ConfigReader((cursor) {');
+      ..writeln('final ConfigReader<${schema.reader.typeName}> ${schema.readerName} = ConfigReader((cursor) {');
     for (final field in fields) {
       buffer.writeln('  final ${field.local} = ${field.readExpression};');
     }
     buffer
-      ..writeln('  return ${_combine(fields, call)};')
+      ..writeln('  return ${_combine(fields, schema.invocation)};')
       ..writeln('});');
 
     return buffer.toString();
@@ -120,17 +119,25 @@ final class const _Field(
   final FormalParameterElement parameter,
   final String key,
   final String readerExpression,
+  final bool nullable,
 ) {
   String get local => '\$${parameter.displayName}';
 
   String get readExpression {
     final at = "cursor.at('${_escape(key)}')";
-    final nullable = parameter.type.nullabilitySuffix == NullabilitySuffix.question;
-    return switch ((nullable, parameter.defaultValueCode)) {
-      (_, final defaultCode?) => '$at.maybeRead($readerExpression).map((v) => v ?? $defaultCode)',
-      (true, null) => '$at.maybeRead($readerExpression)',
-      (false, null) => '$at.read($readerExpression)',
+    final fallback = switch ((parameter.isOptional, nullable, parameter.defaultValueCode)) {
+      (false, false, _) => '',
+      (false, true, _) => '.nullable',
+      (true, false, final d?) => '.withDefault($d)',
+      (true, true, null) => '.optional',
+      (true, true, final d?) => '.withNullableDefault($d)',
+      (true, false, null) => throw InvalidGenerationSource(
+          '${parameter.displayName}: an optional non-nullable parameter needs a default value',
+          element: parameter,
+        ),
     };
+
+    return '$at.read($readerExpression$fallback)';
   }
 
   String get argument => switch (parameter.isNamed) {
