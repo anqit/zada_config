@@ -113,8 +113,7 @@ bool fits(TypeSystem typeSystem, FormalParameterElement parameter, Reader reader
     typeSystem.isSubtypeOf(reader.type, typeSystem.promoteToNonNull(parameter.type))
         && (!reader.nullable || _acceptsNull(parameter, typeSystem));
 
-bool _acceptsNull(FormalParameterElement parameter, TypeSystem typeSystem) =>
-    typeSystem.isNullable(parameter.type) || parameter.hasDefaultValue;
+bool _acceptsNull(FormalParameterElement parameter, TypeSystem typeSystem) => typeSystem.isNullable(parameter.type);
 
 /// Every valid reader declared in the package being built and the libraries it depends on.
 Future<List<Reader>> globalReaders(BuildStep buildStep) async {

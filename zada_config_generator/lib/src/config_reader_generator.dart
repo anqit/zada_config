@@ -52,7 +52,7 @@ final class const ConfigReaderGenerator() extends Generator {
     }
     buffer
       ..writeln('  return ${_combine(fields, schema.invocation)};')
-      ..writeln('});');
+      ..writeln("})${schema.nullable ? '.notNullNode' : '.notNull'};");
 
     return buffer.toString();
   }

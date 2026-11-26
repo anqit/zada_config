@@ -1,9 +1,9 @@
 import 'package:zada_config/zada_config.dart';
 
-class Seconds(final int value);
+class const Seconds(final int value);
 
 @ConfigSchema()
 final ConfigReader<Seconds?> optionalSeconds = ConfigReader.integer.map((s) => s == 0 ? null : Seconds(s));
 
 @ConfigSchema()
-class Uses(final Seconds timeout);
+class Uses(final Seconds timeout, [ final Seconds delay = const Seconds(1), ]);

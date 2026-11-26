@@ -44,8 +44,12 @@ final ConfigReader<Server> $ServerReader = ConfigReader((cursor) {
   final $port = cursor.at('port').read(ConfigReader.integer.optional);
   final $timeout = cursor.at('timeout').read(ConfigReader.doubleReader.withDefault(2.5));
   return $host.zip($port).zip($timeout).map((z) => switch (z) { ((final $host, final $port), final $timeout) => Server($host, $port, $timeout), });
-});
+}).notNull;
 ```
+
+`.notNull` makes the reader reject an explicit `null`, so a required `Server` field given `null` fails rather than
+building `Server` from its defaults. A builder returning `T?` ends in `.notNullNode` instead, which still rejects a
+config `null` but keeps a `null` the builder returns.
 
 ## Models
 

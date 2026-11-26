@@ -81,11 +81,22 @@ class Flags({ @ConfigKey('is-on') required final bool on, final Uri? link });
 ''');
 
       expect(output, _code("cursor.at('host').read(ConfigReader.string)"));
-      expect(output, _code("cursor.at('port').maybeRead(ConfigReader.integer)"));
-      expect(output, _code("cursor.at('timeout').maybeRead(ConfigReader.doubleReader).map((v) => v ?? 2.5)"));
+      expect(output, _code("cursor.at('port').read(ConfigReader.integer.nullable)"));
+      expect(output, _code("cursor.at('timeout').read(ConfigReader.doubleReader.withDefault(2.5))"));
       expect(output, _code('Server(\$host, \$port, \$timeout,)'));
       expect(output, _code("cursor.at('is-on').read(ConfigReader.boolean)"));
+      expect(output, _code("cursor.at('link').read(ConfigReader.uri.optional)"));
       expect(output, _code('Flags(on: \$on, link: \$link)'));
+    });
+
+    test('schema readers reject an explicit null', () async {
+      final output = await _generated('''
+@ConfigSchema()
+class Server([ final int port = 80, ]);
+''');
+
+      expect(output, _code(r'final ConfigReader<Server> $ServerReader = ConfigReader((cursor) {'));
+      expect(output, _code('Server(\$port)); }).notNull;'));
     });
 
     test('nested schemas use their generated reader', () async {
@@ -214,7 +225,7 @@ class Uses(final Endpoint api, @ConfigKey.reader('url') final Endpoint? auth);
       expect(output, _code(r'final ConfigReader<Endpoint> $EndpointReader$url = '));
       expect(output, _code(r"cursor.at('url').read(ConfigReader.string)"));
       expect(output, _code(r"cursor.at('api').read($EndpointReader)"));
-      expect(output, _code(r"cursor.at('auth').maybeRead($EndpointReader$url)"));
+      expect(output, _code(r"cursor.at('auth').read($EndpointReader$url.nullable)"));
     });
 
     test('a named class schema has no default', () async {
@@ -446,7 +457,7 @@ class Uses(
 ''');
 
       expect(output, _code("cursor.at('timeout').read(secondsReader)"));
-      expect(output, _code("cursor.at('delay').maybeRead(secondsReader)"));
+      expect(output, _code("cursor.at('delay').read(secondsReader.nullable)"));
       expect(output, _code("cursor.at('base').read(ConfigReader(readDerived))"));
     });
 
@@ -506,15 +517,15 @@ class Seconds(final int value);
 final ConfigReader<Seconds?> optionalSeconds = ConfigReader.integer.map((s) => s == 0 ? null : Seconds(s));
 
 @ConfigSchema()
-class Uses(final Seconds? timeout, [ final Seconds delay = const Seconds(1), ]);
+class Uses(final Seconds? timeout);
 ''');
 
-      expect(output, _code("cursor.at('timeout').maybeRead(optionalSeconds)"));
-      expect(output, _code("cursor.at('delay').maybeRead(optionalSeconds).map((v) => v ?? const Seconds(1))"));
+      expect(output, _code("cursor.at('timeout').read(optionalSeconds.nullable)"));
 
       final error = await _errorOf('nullable_defaults_only_serve_fields_that_accept_null');
 
       expect(error, contains('timeout (Seconds): annotate the type or a ConfigReader<Seconds> with @ConfigSchema'));
+      expect(error, contains('delay (Seconds): annotate the type or a ConfigReader<Seconds> with @ConfigSchema'));
     });
 
     test('nullable fields prefer a nullable default and fall back to a non-null one', () async {
@@ -536,8 +547,8 @@ class Uses(final Seconds required, final Seconds? optional, final Millis? fallba
 ''');
 
       expect(output, _code("cursor.at('required').read(seconds)"));
-      expect(output, _code("cursor.at('optional').maybeRead(optionalSeconds)"));
-      expect(output, _code("cursor.at('fallback').maybeRead(millis)"));
+      expect(output, _code("cursor.at('optional').read(optionalSeconds.nullable)"));
+      expect(output, _code("cursor.at('fallback').read(millis.nullable)"));
     });
 
     test('named nullable readers need a field that accepts null', () async {
@@ -546,15 +557,15 @@ class Uses(final Seconds required, final Seconds? optional, final Millis? fallba
 final ConfigReader<int?> portReader = ConfigReader.integer.map((p) => p == 0 ? null : p);
 
 @ConfigSchema()
-class Uses(@ConfigKey.reader('port') final int? port, [ @ConfigKey.reader('port') final int fallback = 80, ]);
+class Uses(@ConfigKey.reader('port') final int? port);
 ''');
 
-      expect(output, _code("cursor.at('port').maybeRead(portReader)"));
-      expect(output, _code("cursor.at('fallback').maybeRead(portReader).map((v) => v ?? 80)"));
+      expect(output, _code("cursor.at('port').read(portReader.nullable)"));
 
       final error = await _errorOf('named_nullable_readers_need_a_field_that_accepts_null');
 
       expect(error, contains("port (int): reader 'port' (portReader in package:a/schema.dart) reads int?, not int"));
+      expect(error, contains("fallback (int): reader 'port' (portReader in package:a/schema.dart) reads int?, not int"));
     });
 
     test('an unsupported shape fails even when unused', () async {
@@ -659,6 +670,7 @@ class Uses([ final Server? backup ]);
 
       expect(output, _code(r'final ConfigReader<Server?> $ServerReader = ConfigReader((cursor) {'));
       expect(output, _code(r"cursor.at('backup').read($ServerReader.optional)"));
+      expect(output, _code('}).notNullNode;'));
     });
 
     test('generic classes and functions are rejected', () async {

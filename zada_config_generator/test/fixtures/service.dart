@@ -11,9 +11,8 @@ class Service(
   final Server server,
   final Flags flags,
   final Endpoint api,
-  @ConfigKey.reader('url') final Endpoint? auth,
   final d.Seconds timeout,
   @ConfigKey('retry-delay', reader: 'minutes') final d.Seconds retryDelay,
   final d.Millis? jitter,
-  [ @ConfigKey.reader('port') final int? metricsPort, ]
+  [ @ConfigKey.reader('url') final Endpoint? auth, @ConfigKey.reader('port') final int? metricsPort, ]
 );

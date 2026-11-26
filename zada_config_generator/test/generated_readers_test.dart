@@ -2,6 +2,7 @@ import 'package:test/test.dart';
 import 'package:zada_config/zada_config.dart';
 
 import 'fixtures/endpoint.dart';
+import 'fixtures/presence.dart';
 import 'fixtures/server.dart';
 import 'fixtures/service.dart';
 
@@ -12,6 +13,39 @@ Future<List<ConfigFailure>> _failures<A>(ConfigReader<A> reader, Map<String, dyn
       Failure(:final failures) => failures,
       final Success<A> success => fail('expected failures, got $success'),
     };
+
+Future<ConfigResult<Object?>> _field<A>(ConfigReader<A> reader, Object? Function(A) field, Map<String, dynamic> config) async =>
+    (await ConfigSource.fromMap(config).read(reader)).map(field);
+
+Matcher _value(Object? value) => isA<Success<Object?>>().having((s) => s.result, 'result', value);
+
+Matcher _fails<F extends ConfigFailure>() => isA<Failure<Object?>>().having((f) => f.failures, 'failures', [ isA<F>() ]);
+
+/// What a field reads to when its key is missing, `null`, or the wrong type.
+typedef _Rule = (Matcher missing, Matcher isNull, Matcher wrongType);
+
+final _Rule _required = (_fails<MissingFieldFailure>(), _fails<WrongTypeFailure>(), _fails<WrongTypeFailure>());
+final _Rule _requiredNullable = (_fails<MissingFieldFailure>(), _value(null), _fails<WrongTypeFailure>());
+final _Rule _optional = (_value(null), _value(null), _fails<WrongTypeFailure>());
+_Rule _nullableDefault(Object? fallback) => (_value(fallback), _value(null), _fails<WrongTypeFailure>());
+_Rule _default(Object? fallback) => (_value(fallback), _fails<WrongTypeFailure>(), _fails<WrongTypeFailure>());
+
+/// Checks each field of [reader] against its rule, with every other key present in [config].
+void _presence<A>(
+  String name,
+  ConfigReader<A> reader,
+  Map<String, dynamic> config,
+  Map<String, (Object? Function(A), _Rule)> fields, {
+  Object? wrongType = 'abc',
+}) {
+  group(name, () {
+    for (final MapEntry(key: key, value: (field, (missing, isNull, wrong))) in fields.entries) {
+      test('$key missing', () async => expect(await _field(reader, field, { ...config }..remove(key)), missing));
+      test('$key null', () async => expect(await _field(reader, field, { ...config, key: null }), isNull));
+      test('$key wrong type', () async => expect(await _field(reader, field, { ...config, key: wrongType }), wrong));
+    }
+  });
+}
 
 void main() {
   group('fields', () {
@@ -80,11 +114,17 @@ void main() {
     });
 
     test('optional fields may be absent', () async {
-      final service = await _read($ServiceReader, { ...config }..remove('auth')..remove('jitter')..remove('metricsPort'));
+      final service = await _read($ServiceReader, { ...config, 'jitter': null }..remove('auth')..remove('metricsPort'));
 
       expect(service.auth, isNull);
       expect(service.jitter, isNull);
       expect(service.metricsPort, isNull);
+    });
+
+    test('required nullable fields may be null but not absent', () async {
+      final failures = await _failures($ServiceReader, { ...config }..remove('jitter'));
+
+      expect(failures, [ isA<MissingFieldFailure>().having((f) => f.toString(), 'message', contains('.jitter')) ]);
     });
 
     test('failures in nested readers surface at their paths', () async {
@@ -92,6 +132,86 @@ void main() {
 
       expect(failures, hasLength(2));
       expect(failures.map((f) => f.toString()).join('\n'), allOf(contains('api.port'), contains('timeout')));
+    });
+  });
+
+  group('dart parameter rules', () {
+    const ints = { 'a': 10, 'b': 20, 'c': 30, 'd': 40, 'e': 50 };
+
+    _presence<Presence>('positional', $PresenceReader, ints, {
+      'a': ((p) => p.a, _required),
+      'b': ((p) => p.b, _requiredNullable),
+      'c': ((p) => p.c, _optional),
+      'd': ((p) => p.d, _nullableDefault(1)),
+      'e': ((p) => p.e, _default(2)),
+    });
+
+    _presence<NamedPresence>('named', $NamedPresenceReader, ints, {
+      'a': ((p) => p.a, _required),
+      'b': ((p) => p.b, _requiredNullable),
+      'c': ((p) => p.c, _optional),
+      'd': ((p) => p.d, _nullableDefault(1)),
+      'e': ((p) => p.e, _default(2)),
+    });
+
+    final mixed = <String, (Object? Function(Mixed), _Rule)>{
+      'a': ((m) => m.a, _required),
+      'b': ((m) => m.b, _requiredNullable),
+      'c': ((m) => m.c, _required),
+      'd': ((m) => m.d, _optional),
+      'e': ((m) => m.e, _default(2)),
+    };
+    _presence('mixed', $MixedReader, ints, mixed);
+    _presence('mixed through a function', $MixedReader$built, ints, mixed);
+
+    test('mixed arguments arrive in place', () async {
+      final mixed = await _read($MixedReader, { 'a': 1, 'b': 2, 'c': 3, 'd': 4, 'e': 5 });
+
+      expect((mixed.a, mixed.b, mixed.c, mixed.d, mixed.e), (1, 2, 3, 4, 5));
+    });
+
+    test('missing required fields are all reported, positional and named', () async {
+      final failures = await _failures($MixedReader, {});
+
+      expect(failures.map((f) => f.toString()), [ contains('.a'), contains('.b'), contains('.c') ]);
+    });
+  });
+
+  group('nested schemas', () {
+    const inners = { 'a': { 'x': 10 }, 'b': { 'x': 20 }, 'c': { 'x': 30 }, 'd': { 'x': 40 }, 'e': { 'x': 50 } };
+
+    _presence<Nested>('follow the same rules', $NestedReader, inners, wrongType: 5, {
+      'a': ((n) => n.a.x, _required),
+      'b': ((n) => n.b?.x, _requiredNullable),
+      'c': ((n) => n.c?.x, _optional),
+      'd': ((n) => n.d?.x, _nullableDefault(2)),
+      'e': ((n) => n.e.x, _default(3)),
+    });
+
+    test('an empty map is present, so the nested defaults apply', () async {
+      final nested = await _read($NestedReader, { for (final key in inners.keys) key: <String, dynamic>{} });
+
+      expect([ nested.a.x, nested.b?.x, nested.c?.x, nested.d?.x, nested.e.x ], [ 1, 1, 1, 1, 1 ]);
+    });
+
+    test('nested failures keep their full path and are collected', () async {
+      final failures = await _failures($NestedReader, { ...inners, 'a': { 'x': 'abc' }, 'b': 5 });
+
+      expect(failures.map((f) => f.toString()), [ contains('.a.x'), contains('.b') ]);
+    });
+  });
+
+  group('nullable builders', () {
+    test('may return null for present config', () async {
+      expect((await _read($HolderReader, { 'inner': <String, dynamic>{} })).inner, isNull);
+      expect((await _read($HolderReader, { 'inner': { 'x': 4 } })).inner?.x, 4);
+    });
+
+    test('reject an explicit null when read directly', () async {
+      final direct = ConfigReader((cursor) => cursor.at('inner').read($InnerReader$maybe));
+
+      expect(await _field(direct, (i) => i, { 'inner': null }), _fails<WrongTypeFailure>());
+      expect((await _read($HolderReader, { 'inner': null })).inner, isNull);
     });
   });
 }
