@@ -19,21 +19,43 @@ final class const ConfigReaderGenerator() extends Generator {
     };
   }
 
-  static Future<String> _generateAll(List<Schema> schemas, ReaderScope scope, BuildStep buildStep) async => [
-    for (final schema in schemas) await _generate(schema, scope, buildStep),
-  ].join('\n\n');
+  /// Every schema's reader: a top-level variable, or a getter in its class's extension for an instance method.
+  ///
+  /// Instance members are called through an explicit `this`, since a bare name in an extension finds top-level
+  /// declarations before the members of the class it extends.
+  static Future<String> _generateAll(List<Schema> schemas, ReaderScope scope, BuildStep buildStep) async {
+    final byReceiver = <InterfaceElement?, List<Schema>>{};
+    for (final schema in schemas) {
+      (byReceiver[schema.receiver] ??= []).add(schema);
+    }
+    return [
+      if (byReceiver.keys.any((receiver) => receiver != null)) '// ignore_for_file: unnecessary_this',
+      for (final MapEntry(key: receiver, value: schemas) in byReceiver.entries)
+        switch (receiver) {
+          null => [ for (final schema in schemas) await _generate(schema, scope, buildStep) ].join('\n\n'),
+          final owner => [
+            'extension ${generatedExtensionName(owner)} on ${owner.displayName} {',
+            for (final schema in schemas) await _generate(schema, scope, buildStep),
+            '}',
+          ].join('\n'),
+        },
+    ].join('\n\n');
+  }
 
   static Future<String> _generate(Schema schema, ReaderScope scope, BuildStep buildStep) async {
     final typeSystem = schema.builder.library.typeSystem;
-    final lookups = [ for (final parameter in schema.builder.formalParameters) (parameter, scope.lookup(parameter)) ];
+    final lookups = [
+      for (final parameter in schema.builder.formalParameters) (parameter, scope.lookup(parameter, schema.receiver)),
+    ];
 
     final unresolved = lookups.where((l) => l.$2 is! Found).toList();
     if (unresolved.isNotEmpty) {
       final global = await globalReaders(buildStep);
       throw InvalidGenerationSource(
         [
-          '${schema.invocation}: ${unresolved.length} ${unresolved.length == 1 ? 'parameter has' : 'parameters have'} no reader',
-          for (final (parameter, lookup) in unresolved) '  ${_describe(parameter, lookup, scope, global, typeSystem)}',
+          '${schema.label}: ${unresolved.length} ${unresolved.length == 1 ? 'parameter has' : 'parameters have'} no reader',
+          for (final (parameter, lookup) in unresolved)
+            '  ${_describe(parameter, lookup, schema.receiver, scope, global, typeSystem)}',
         ].join('\n'),
         element: schema.builder,
       );
@@ -56,15 +78,19 @@ final class const ConfigReaderGenerator() extends Generator {
     if (invalid.isNotEmpty) {
       throw InvalidGenerationSource(
         [
-          '${schema.invocation}: ${invalid.length} ${invalid.length == 1 ? 'parameter has' : 'parameters have'} an invalid default',
+          '${schema.label}: ${invalid.length} ${invalid.length == 1 ? 'parameter has' : 'parameters have'} an invalid default',
           for (final problem in invalid) '  $problem',
         ].join('\n'),
         element: schema.builder,
       );
     }
 
+    final type = 'ConfigReader<${schema.reader.typeName}>';
     final buffer = StringBuffer()
-      ..writeln('final ConfigReader<${schema.reader.typeName}> ${schema.readerName} = ConfigReader((cursor) {');
+      ..writeln(switch (schema.receiver) {
+        null => 'final $type ${schema.readerName} = ConfigReader((cursor) {',
+        _ => '$type get ${schema.readerName} => ConfigReader((cursor) {',
+      });
     for (final field in fields) {
       buffer.writeln('  final ${field.local} = ${field.readExpression};');
     }
@@ -117,6 +143,7 @@ final class const ConfigReaderGenerator() extends Generator {
   static String _describe(
     FormalParameterElement parameter,
     Lookup lookup,
+    InterfaceElement? receiver,
     ReaderScope scope,
     List<Reader> global,
     TypeSystem typeSystem,
@@ -134,18 +161,24 @@ final class const ConfigReaderGenerator() extends Generator {
         _ => "$subject: no @ConfigSchema(name: '$name') found",
       },
       WrongType(:final reader) => "$subject: reader '${reader.name}' (${reader.location}) reads ${reader.typeName}, not $type",
+      OtherReceiver(:final reader) => "$subject: reader '${reader.name}' (${reader.location}) ${_onlyOn(reader)}",
       Missing() => switch ((
-        scope.namedFor(parameter),
-        global.where((r) => r.name == null && accepts(typeSystem, parameter, r)),
+        scope.namedFor(parameter, receiver),
+        global.where((r) => r.name == null && accepts(typeSystem, parameter, r)).toList(),
       )) {
         (final named, _) when named.isNotEmpty =>
             '$subject: no default reader; named readers in scope: ${named.map((r) => r.name).join(', ')}'
                 ' - pick one with @ConfigKey(reader: ...)',
-        (_, final found) when found.isNotEmpty => '$subject: not in scope; found ${locations(found)}, import it here',
+        (_, final found) when found.any((r) => r.usableOn(receiver)) =>
+            '$subject: not in scope; found ${locations(found.where((r) => r.usableOn(receiver)))}, import it here',
+        (_, [ final reader, ... ]) => '$subject: ${reader.location} ${_onlyOn(reader)}',
         _ => '$subject: annotate the type or a ConfigReader<${type.replaceAll('?', '')}> with @ConfigSchema',
       },
     };
   }
+
+  static String _onlyOn(Reader reader) =>
+      'is an instance reader, so only schemas on ${reader.receiver?.displayName} can use it';
 }
 
 final class const _Field(

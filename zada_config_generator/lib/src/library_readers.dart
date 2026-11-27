@@ -14,7 +14,8 @@ final _identifier = RegExp(r'^[A-Za-z_$][A-Za-z0-9_$]*$');
 
 enum ReaderShape { value, call, cursor }
 
-/// A reader of [type], referenced through the top-level name [anchor] followed by [suffix].
+/// A reader of [type], referenced through the top-level name [anchor] followed by [suffix], or through `this` when
+/// it's an instance member of [receiver].
 final class const Reader(
   final DartType type,
   final bool nullable,
@@ -22,23 +23,50 @@ final class const Reader(
   final String anchor,
   final String suffix,
   final ReaderShape shape,
-  final String location,
-) {
-  String expression(String prefix) => switch (shape) {
-    ReaderShape.value => '$prefix$anchor$suffix',
-    ReaderShape.call => '$prefix$anchor$suffix()',
-    ReaderShape.cursor => 'ConfigReader($prefix$anchor$suffix)',
-  };
+  final String location, [
+  final InterfaceElement? receiver,
+]) {
+  String expression(String prefix) {
+    final target = switch (receiver) {
+      null => '$prefix$anchor$suffix',
+      _ => 'this.$anchor$suffix',
+    };
+    return switch (shape) {
+      ReaderShape.value => target,
+      ReaderShape.call => '$target()',
+      ReaderShape.cursor => 'ConfigReader($target)',
+    };
+  }
+
+  /// Whether a schema on [owner] can use this reader; an instance reader can only be used by schemas on its own class.
+  bool usableOn(InterfaceElement? owner) => receiver == null || receiver == owner;
 
   String get typeName => '${type.getDisplayString()}${nullable ? '?' : ''}';
 }
 
 String generatedReaderName(Element element, String? name) =>
-    '${element.displayName.startsWith('_') ? '_' : ''}\$${element.displayName}Reader${name == null ? '' : '\$$name'}';
+    '${_privacy(element)}\$${element.displayName}Reader${name == null ? '' : '\$$name'}';
 
-/// A builder to derive a reader of [type] from: a constructor, a top-level function or a static method.
+/// The extension that holds the generated instance readers of [owner].
+String generatedExtensionName(InterfaceElement owner) => '${_privacy(owner)}\$${owner.displayName}Readers';
+
+String _privacy(Element element) => element.displayName.startsWith('_') ? '_' : '';
+
+/// The class whose instances [element] belongs to, for an instance member of a class, enum, mixin or extension type.
+InterfaceElement? receiverOf(Element element) => switch (element) {
+  FieldElement(isStatic: false, enclosingElement: final InterfaceElement owner)
+      || MethodElement(isStatic: false, enclosingElement: final InterfaceElement owner)
+      || GetterElement(isStatic: false, enclosingElement: final InterfaceElement owner) => owner,
+  _ => null,
+};
+
+/// A builder to derive a reader of [type] from: a constructor, a top-level function, a static method or an instance
+/// method.
 final class const Schema(final ExecutableElement builder, final InterfaceType type, final String? name, final bool nullable) {
   String get readerName => generatedReaderName(type.element, name);
+
+  /// The class an instance method builder is called on; its reader is generated in that class's extension.
+  InterfaceElement? get receiver => receiverOf(builder);
 
   Reader get reader => Reader(
     type,
@@ -47,11 +75,19 @@ final class const Schema(final ExecutableElement builder, final InterfaceType ty
     readerName,
     '',
     ReaderShape.value,
-    '$invocation in ${builder.library.uri}',
+    '$label in ${builder.library.uri}',
+    receiver,
   );
+
+  /// How messages refer to [builder].
+  String get label => switch (receiver) {
+    final owner? => '${owner.displayName}.${builder.displayName}',
+    null => invocation,
+  };
 
   /// How generated code calls [builder].
   String get invocation => switch (builder) {
+    _ when receiver != null => 'this.${builder.displayName}',
     ConstructorElement(name: null || 'new') => type.element.displayName,
     ConstructorElement(:final name) => '${type.element.displayName}.$name',
     ExecutableElement(enclosingElement: final InstanceElement owner) => '${owner.displayName}.${builder.displayName}',
@@ -164,14 +200,29 @@ final class LibraryReaders {
         _declareConstructor(owner, constructor, name);
       case ConstructorElement() || SetterElement() || InstanceElement() || FormalParameterElement():
         problems.add((element, '@ConfigSchema must annotate a class, a constructor, a builder function, or a reader'));
-      case FieldElement(isStatic: false) || ExecutableElement(isStatic: false):
-        problems.add((element, '@ConfigSchema readers must be top-level or static'));
+      case FieldElement(isStatic: false, enclosingElement: ExtensionElement())
+          || ExecutableElement(isStatic: false, enclosingElement: ExtensionElement()):
+        problems.add((element, "@ConfigSchema can't be used on instance members of an extension; make it static"));
+      case FieldElement(
+            isStatic: false,
+            enclosingElement: InterfaceElement(typeParameters: [ _, ... ]) && final InterfaceElement owner,
+          )
+          || ExecutableElement(
+            isStatic: false,
+            enclosingElement: InterfaceElement(typeParameters: [ _, ... ]) && final InterfaceElement owner,
+          ):
+        problems.add((
+          element,
+          "@ConfigSchema can't generate instance readers for generic ${owner.displayName}; make it static",
+        ));
       case Element(enclosingElement: ExtensionElement(name: null)):
         problems.add((element, "@ConfigSchema can't be used on members of an unnamed extension; name the extension"));
       case _:
         switch ((_shapeOf(element), element)) {
           case ((final shape, final type), _):
+            final receiver = receiverOf(element);
             final (anchor, suffix) = switch (element.enclosingElement) {
+              _ when receiver != null => (element.displayName, ''),
               final InstanceElement owner => (owner.displayName, '.${element.displayName}'),
               _ => (element.displayName, ''),
             };
@@ -182,7 +233,8 @@ final class LibraryReaders {
               anchor,
               suffix,
               shape,
-              '${element.displayName} in ${element.library?.uri}',
+              '${receiver == null ? '' : '${receiver.displayName}.'}${element.displayName} in ${element.library?.uri}',
+              receiver,
             ));
           case (null, final ExecutableElement function) when function is! PropertyAccessorElement:
             _declareFunction(function, name, typeSystem);
@@ -223,7 +275,7 @@ final class LibraryReaders {
   }
 
   /// Reports unnamed readers of the same type, built-ins included, and generated reader names that are declared more
-  /// than once.
+  /// than once. A class's instance readers are checked together with the readers that aren't instance members.
   void _checkUnique(LibraryElement library) {
     final reported = <Reader>{};
 
@@ -233,9 +285,20 @@ final class LibraryReaders {
     for (final reader in readers.where((r) => r.name == null)) {
       (unnamed[(reader.type, reader.nullable)] ??= []).add(reader);
     }
-    for (final clashing in unnamed.values.where((group) => group.length > 1)) {
-      problems.add((library, unnamedClash(clashing)));
-      reported.addAll(clashing);
+    for (final group in unnamed.values) {
+      final shared = [ for (final reader in group) if (reader.receiver == null) reader ];
+      final owned = <InterfaceElement, List<Reader>>{};
+      for (final reader in group) {
+        if (reader.receiver case final owner?) {
+          (owned[owner] ??= [ ...shared ]).add(reader);
+        }
+      }
+      for (final clashing in [ shared, ...owned.values ]) {
+        if (clashing.length > 1 && !reported.containsAll(clashing)) {
+          problems.add((library, unnamedClash(clashing)));
+          reported.addAll(clashing);
+        }
+      }
     }
 
     final named = <String, List<Reader>>{};
@@ -251,11 +314,11 @@ final class LibraryReaders {
       }
     }
 
-    final declared = <String, List<Reader>>{};
+    final declared = <(InterfaceElement?, String), List<Reader>>{};
     for (final reader in readers.where((r) => r.suffix.isEmpty)) {
-      (declared[reader.anchor] ??= []).add(reader);
+      (declared[(reader.receiver, reader.anchor)] ??= []).add(reader);
     }
-    for (final MapEntry(key: name, value: clashing) in declared.entries) {
+    for (final MapEntry(key: (_, name), value: clashing) in declared.entries) {
       if (clashing.length > 1 && !reported.containsAll(clashing)) {
         problems.add((
           library,

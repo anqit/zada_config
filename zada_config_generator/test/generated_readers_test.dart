@@ -2,6 +2,7 @@ import 'package:test/test.dart';
 import 'package:zada_config/zada_config.dart';
 
 import 'fixtures/endpoint.dart';
+import 'fixtures/instances.dart';
 import 'fixtures/presence.dart';
 import 'fixtures/server.dart';
 import 'fixtures/service.dart';
@@ -211,6 +212,21 @@ void main() {
       final failures = await _failures($NestedReader, { ...inners, 'a': { 'x': 'abc' }, 'b': 5 });
 
       expect(failures.map((f) => f.toString()), [ contains('.a.x'), contains('.b') ]);
+    });
+  });
+
+  group('instance readers', () {
+    test('call the builder on the instance they were read from', () async {
+      final mount = await _read(Paths('/srv').$MountReader, { 'at': { 'path': 'data' }, 'port': 8080 });
+
+      expect(mount.at.path, '/srv/data');
+      expect(mount.port, 8080);
+    });
+
+    test('use instance readers for nested fields', () async {
+      final failures = await _failures(Paths('/srv').$MountReader, { 'at': { 'path': 'data' }, 'port': 'abc' });
+
+      expect(failures, [ isA<WrongTypeFailure>() ]);
     });
   });
 

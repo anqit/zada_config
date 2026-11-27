@@ -1,6 +1,7 @@
 # zada_config_generator
 
-Generates `ConfigReader`s for `@ConfigSchema` builders: constructors, top-level functions and static methods.
+Generates `ConfigReader`s for `@ConfigSchema` builders: constructors, top-level functions, static methods and instance
+methods.
 
 ## Layout
 
@@ -29,6 +30,8 @@ on each library. `source_gen:combining_builder` then merges the output into the 
    - if any lookup fails, it reports all the failures together, with hints;
    - otherwise it emits one `final ConfigReader<T> $TReader = ConfigReader((cursor) { ... });`.
 
+   Readers for instance methods are getters instead, collected into one extension per class (see below).
+
 For example:
 
 ```dart
@@ -51,6 +54,44 @@ final ConfigReader<Server> $ServerReader = ConfigReader((cursor) {
 building `Server` from its defaults. A builder returning `T?` ends in `.notNullNode` instead, which still rejects a
 config `null` but keeps a `null` the builder returns.
 
+### Instance readers
+
+An instance method builder is called on an instance, so its reader is a getter in a generated extension:
+
+```dart
+class Paths(final String root) {
+  @ConfigSchema()
+  Location location(String path) => Location('$root/$path');
+}
+```
+
+generates:
+
+```dart
+extension $PathsReaders on Paths {
+  ConfigReader<Location> get $LocationReader => ConfigReader((cursor) {
+    final $path = cursor.at('path').read(ConfigReader.string);
+    return $path.map(($path) => this.location($path));
+  }).notNull;
+}
+```
+
+and is read with `Paths('/srv').$LocationReader`.
+
+- Hand-written readers can be instance members too: fields, getters and functions of the three reader shapes.
+- An instance reader can only be used by schemas on its own class. Other schemas, including ones on subclasses, can't
+  see it.
+- Members are called through an explicit `this`, because a bare name in an extension finds top-level declarations
+  before the class's members. The output ignores `unnecessary_this` for that reason.
+- Instance members of extensions and of generic classes are rejected.
+- An extension getter can't override or implement a member. When a class has to provide a reader for an interface,
+  forward to the generated one:
+
+  ```dart
+  @override
+  ConfigReader<Location> get locations => $LocationReader;
+  ```
+
 ## Models
 
 ### `Reader`
@@ -60,7 +101,9 @@ Any reader the generator can refer to, whether hand-written, built-in or generat
 - `type` is always non-null. Nullability is the separate `nullable` flag.
 - `name` comes from `@ConfigSchema(name:)`. A `null` name means the reader is the unnamed default reader for its type.
 - How to refer to it: a static owner, if it has one (`Defaults` in `Defaults.port`), and its identifier. The top-level
-  name, which is the owner or else the identifier, is what imports and `show`/`hide` apply to.
+  name, which is the owner or else the identifier, is what imports and `show`/`hide` apply to. An instance member has
+  a `receiver` class instead and is referred to as `this.identifier`; `usableOn(owner)` says whether a schema on
+  `owner` can use it.
 - `shape` says how to turn the reference into a `ConfigReader`:
 
   | `shape` | the declaration | the expression |
@@ -84,7 +127,11 @@ A builder to generate from: `builder`, the `type` it builds, `nullable` and `nam
   | unnamed constructor | `Type` |
   | named constructor | `Type.name` |
   | static method | `Owner.method` |
+  | instance method | `this.method` |
   | top-level function | `function` |
+
+- `receiver` is the class an instance method belongs to, and `null` for every other builder.
+- `label` is how messages refer to the builder: `invocation`, except `Owner.method` for an instance method.
 
 - `reader` is the `Reader` that the generated reader will be. It's added to the library's readers, so schemas can use
   each other, both within a library and across imports.
@@ -107,6 +154,7 @@ The result of choosing a reader for one parameter:
 - `Ambiguous` means several unnamed readers match.
 - `UnknownName` means `@ConfigKey.reader('x')` names a reader that isn't in scope.
 - `WrongType` means the named reader reads a different type.
+- `OtherReceiver` means the named reader is an instance reader of a different class.
 - `Missing` means no unnamed reader matches.
 
 ## Key functions
@@ -117,7 +165,7 @@ The result of choosing a reader for one parameter:
   declarations, and all of their parameters.
 - `_declare` sorts one annotated element:
   - classes, constructors, and functions that aren't readers become schemas, through `_declareSchema`;
-  - setters and instance members are rejected;
+  - setters, instance members of extensions, and instance members of generic classes are rejected;
   - anything else matched by `_shapeOf` becomes a `Reader`, and no match is a problem.
 - `_shapeOf` recognises the three reader shapes from the declared type.
 - `_classConstructor` picks the constructor for a class-level annotation: primary first, then unnamed, then the only
@@ -125,16 +173,17 @@ The result of choosing a reader for one parameter:
 - The final checks cover:
   - `@ConfigKey` placement;
   - reader names, which are unique per library regardless of type;
-  - one unnamed reader per type and nullability;
-  - unique generated reader names.
+  - one unnamed reader per type and nullability, where a class's instance readers count together with the readers that
+    aren't instance members;
+  - unique generated reader names, per class for instance readers.
 
 ### Scope and lookup (`ReaderScope`)
 
 - The constructor adds the built-ins and the library's own readers, then walks the imports.
   - `_search` follows exports recursively, adding the import's prefix and combining `show`/`hide` filters along the
-    way. It skips private names and guards against export cycles.
+    way. It skips private names and instance readers, and guards against export cycles.
   - It then repeats the name-uniqueness check over everything visible.
-- `lookup(parameter)` works in one of two ways:
+- `lookup(parameter, receiver)` only considers readers that are `usableOn(receiver)`. It works in one of two ways:
   - **With `@ConfigKey.reader('x')`**, it finds the reader by name, then checks it with `fits`.
   - **Without**, `_defaultsFor` gathers the unnamed readers that pass `accepts`. If a nullable candidate exists for a
     nullable parameter, it's preferred. Exactly one candidate gives `Found`; more than one gives `Ambiguous`. So an
@@ -149,9 +198,12 @@ The result of choosing a reader for one parameter:
 
 ### Code output (`ConfigReaderGenerator`)
 
+- `_generateAll` groups the schemas by `receiver`, wrapping each class's readers in its `$OwnerReaders` extension.
 - `_generate` does the lookups, the error reporting and the output for one schema.
 - `_describe` turns a failed `Lookup` into a message with a hint:
   - for `UnknownName`, whether the name exists elsewhere and needs importing;
+  - for `OtherReceiver`, and for `Missing` when only another class's instance reader matches, that the reader is only
+    usable on its class;
   - for `Missing`, which named readers could be picked, or that the type needs a `@ConfigSchema`.
 - `_Field` generates one parameter:
   - `local` is the `$name` variable;

@@ -574,10 +574,11 @@ class Uses(@ConfigKey.reader('port') final int? port);
       expect(error, contains('@ConfigSchema must annotate a class, a constructor, a ConfigReader<T>'));
     });
 
-    test('instance members are rejected', () async {
-      final error = await _errorOf('instance_members_are_rejected');
+    test('instance members of extensions and generic classes are rejected', () async {
+      final error = await _errorOf('instance_members_of_extensions_and_generic_classes_are_rejected');
 
-      expect(error, contains('@ConfigSchema readers must be top-level or static'));
+      expect(error, contains("@ConfigSchema can't be used on instance members of an extension; make it static"));
+      expect(error, contains("@ConfigSchema can't generate instance readers for generic Box; make it static"));
     });
   });
 
@@ -751,6 +752,96 @@ class Uses([ final Server? backup ]);
       final error = await _errorOf('unnamed_extension_members_are_rejected');
 
       expect(error, contains("@ConfigSchema can't be used on members of an unnamed extension; name the extension"));
+    });
+  });
+
+  group('instance readers', () {
+    test('instance methods and readers generate getters in an extension', () async {
+      final output = await _generated('''
+class Location(final String path);
+
+class Mount(final Location at, final int port, final String host, final int size, final bool flag);
+
+class Paths(final String root) {
+  @ConfigSchema()
+  Location location(String path) => Location(root + path);
+
+  @ConfigSchema(name: 'port')
+  final ConfigReader<int> ports = ConfigReader.integer;
+
+  @ConfigSchema(name: 'host')
+  ConfigReader<String> get hosts => ConfigReader.string;
+
+  @ConfigSchema(name: 'size')
+  ConfigReader<int> sizes() => ConfigReader.integer;
+
+  @ConfigSchema(name: 'flag')
+  ConfigResult<bool> flag(ConfigCursor cursor) => cursor.read(ConfigReader.boolean);
+
+  @ConfigSchema()
+  Mount mount(
+    Location at,
+    @ConfigKey.reader('port') int port,
+    @ConfigKey.reader('host') String host,
+    @ConfigKey.reader('size') int size,
+    @ConfigKey.reader('flag') bool flag,
+  ) => Mount(at, port, host, size, flag);
+}
+
+@ConfigSchema()
+class Other(final int n);
+''');
+
+      expect(output, _code(r'extension $PathsReaders on Paths {'));
+      expect(output, _code(r'ConfigReader<Location> get $LocationReader => ConfigReader((cursor) {'));
+      expect(output, _code(r'this.location($path)'));
+      expect(output, _code(r'ConfigReader<Mount> get $MountReader => ConfigReader((cursor) {'));
+      expect(output, _code(r"cursor.at('at').read(this.$LocationReader)"));
+      expect(output, _code(r"cursor.at('port').read(this.ports)"));
+      expect(output, _code(r"cursor.at('host').read(this.hosts)"));
+      expect(output, _code(r"cursor.at('size').read(this.sizes())"));
+      expect(output, _code(r"cursor.at('flag').read(ConfigReader(this.flag))"));
+      expect(output, _code(r'this.mount($at, $port, $host, $size, $flag)'));
+      expect(output, _code(r'final ConfigReader<Other> $OtherReader = ConfigReader((cursor) {'));
+    });
+
+    test('unnamed instance readers of different classes don\'t clash', () async {
+      final output = await _generated('''
+class Location(final String path);
+
+class Paths(final String root) {
+  @ConfigSchema()
+  Location location(String path) => Location(root + path);
+}
+
+class Mirrors(final String root) {
+  @ConfigSchema()
+  Location location(String path) => Location(root + path);
+}
+''');
+
+      expect(output, _code(r'extension $PathsReaders on Paths {'));
+      expect(output, _code(r'extension $MirrorsReaders on Mirrors {'));
+    });
+
+    test('instance readers only serve their own class', () async {
+      final error = await _errorOf('instance_readers_only_serve_their_own_class');
+
+      expect(error, contains(
+        'at (Location): Paths.location in package:a/schema.dart is an instance reader, so only schemas on Paths can use it',
+      ));
+      expect(error, contains(
+        "port (int): reader 'port' (Paths.ports in package:a/schema.dart) is an instance reader, "
+        'so only schemas on Paths can use it',
+      ));
+    });
+
+    test('instance readers clash with unnamed readers that aren\'t instance members', () async {
+      final error = await _errorOf('instance_readers_clash_with_unnamed_readers');
+
+      expect(error, contains(
+        'multiple unnamed readers for Location: location in package:a/schema.dart, Paths.location in package:a/schema.dart',
+      ));
     });
   });
 
