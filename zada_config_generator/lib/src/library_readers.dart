@@ -65,6 +65,27 @@ String? readerNameOf(FormalParameterElement parameter) =>
 String keyOf(FormalParameterElement parameter) =>
     _keyChecker.firstAnnotationOf(parameter)?.getField('key')?.toStringValue() ?? parameter.displayName;
 
+/// When [parameter]'s default is used, from `@ConfigKey(useDefault:)`; `null` when it doesn't say.
+ConfigFallbackBehavior? useDefaultOf(FormalParameterElement parameter) =>
+    switch (_keyChecker.firstAnnotationOf(parameter)?.getField('useDefault')?.getField('index')?.toIntValue()) {
+      final index? => ConfigFallbackBehavior.values[index],
+      null => null,
+    };
+
+/// Whether `@ConfigKey(required: true)` makes [parameter] required in config.
+bool requiredOf(FormalParameterElement parameter) =>
+    _keyChecker.firstAnnotationOf(parameter)?.getField('required')?.toBoolValue() ?? false;
+
+/// Whether a non-null [parameter] has a default: its own, or from `@ConfigKey(defaultValue:)`.
+bool hasDefault(FormalParameterElement parameter) =>
+    parameter.hasDefaultValue || _keyChecker.firstAnnotationOf(parameter)?.getField('defaultValue')?.isNull == false;
+
+/// Whether [value] is a `@ConfigKey` annotation.
+bool isConfigKey(DartObject? value) => switch (value?.type) {
+  final type? => _keyChecker.isExactlyType(type),
+  null => false,
+};
+
 /// The readers and schemas a library declares, and any misuse of the annotations in it.
 final class LibraryReaders {
   static final _cache = Expando<LibraryReaders>();

@@ -25,3 +25,15 @@ class Nested(final Inner a, final Inner? b, [ final Inner? c, final Inner? d = c
 
 @ConfigSchema()
 class Holder([ @ConfigKey.reader('maybe') final Inner? inner, ]);
+
+@ConfigSchema()
+class Defaults(
+  @ConfigKey(null, defaultValue: 80) final int port,
+  [
+    @ConfigKey(null, defaultValue: 2) final double ratio = 1.5,
+    @ConfigKey(null, useDefault: .whenNull) final int retries = 3,
+    @ConfigKey(null, useDefault: .whenInvalid) final int? level,
+    @ConfigKey(null, required: true) final int? tag,
+    @ConfigKey(null, required: true) final int count = 1,
+  ]
+);

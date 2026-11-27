@@ -1,7 +1,10 @@
+import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type_system.dart';
 import 'package:build/build.dart';
 import 'package:source_gen/source_gen.dart';
+import 'package:zada_config/zada_config.dart';
 
 import 'library_readers.dart';
 import 'reader_scope.dart';
@@ -43,8 +46,23 @@ final class const ConfigReaderGenerator() extends Generator {
           keyOf(parameter),
           (lookup as Found).reader.expression,
           typeSystem.isNullable(parameter.type),
+          useDefaultOf(parameter),
+          await _configDefault(parameter, buildStep),
+          requiredOf(parameter),
         ),
     ];
+
+    final invalid = [ for (final field in fields) ?field.problem(typeSystem) ];
+    if (invalid.isNotEmpty) {
+      throw InvalidGenerationSource(
+        [
+          '${schema.invocation}: ${invalid.length} ${invalid.length == 1 ? 'parameter has' : 'parameters have'} an invalid default',
+          for (final problem in invalid) '  $problem',
+        ].join('\n'),
+        element: schema.builder,
+      );
+    }
+
     final buffer = StringBuffer()
       ..writeln('final ConfigReader<${schema.reader.typeName}> ${schema.readerName} = ConfigReader((cursor) {');
     for (final field in fields) {
@@ -55,6 +73,21 @@ final class const ConfigReaderGenerator() extends Generator {
       ..writeln("})${schema.nullable ? '.notNullNode' : '.notNull'};");
 
     return buffer.toString();
+  }
+
+  /// The `defaultValue:` argument of [parameter]'s `@ConfigKey`, or `null` when it has none.
+  static Future<Expression?> _configDefault(FormalParameterElement parameter, BuildStep buildStep) async {
+    final metadata = switch (await buildStep.resolver.astNodeFor(parameter.firstFragment, resolve: true)) {
+      final FormalParameter parameter => parameter.metadata,
+      _ => const <Annotation>[],
+    };
+    return [
+      for (final annotation in metadata)
+        if (isConfigKey(annotation.elementAnnotation?.computeConstantValue()))
+          for (final argument in annotation.arguments?.arguments ?? const <Argument>[])
+            if (argument case NamedArgument(name: Token(lexeme: 'defaultValue'), :final argumentExpression))
+              argumentExpression,
+    ].firstOrNull;
   }
 
   /// The result of calling [call] with every field's value, failing with every field's failures.
@@ -120,25 +153,60 @@ final class const _Field(
   final String key,
   final String readerExpression,
   final bool nullable,
+  final ConfigFallbackBehavior? useDefault,
+  final Expression? configDefault,
+  final bool required,
 ) {
   String get local => '\$${parameter.displayName}';
 
-  String get readExpression {
-    final at = "cursor.at('${_escape(key)}')";
-    final fallback = switch ((parameter.isOptional, nullable, parameter.defaultValueCode)) {
+  String get readExpression => "cursor.at('${_escape(key)}').read($readerExpression$_combinator)";
+
+  /// Why this field's default can't be generated, or `null` when it can.
+  String? problem(TypeSystem typeSystem) {
+    final subject = '${parameter.displayName} (${parameter.type.getDisplayString()})';
+    return switch ((useDefault, configDefault, _defaultCode)) {
+      (final ConfigFallbackBehavior mode, _, _) when required && mode != .never =>
+          '$subject: required: true can\'t be combined with useDefault: ${mode.name}',
+      (_, final Expression _, _) when _required =>
+          '$subject: defaultValue is never used when the key is required',
+      (_, final Expression expression, _) when !_assignable(typeSystem, expression) =>
+          '$subject: defaultValue ${expression.toSource()} is a ${expression.staticType?.getDisplayString()}',
+      (final ConfigFallbackBehavior mode, null, null) when mode != .never && !(parameter.isOptional && nullable) =>
+          '$subject: useDefault: ${mode.name} has no default to use; add defaultValue',
+      (_, null, null) when parameter.isOptional && !nullable =>
+          '$subject: an optional non-nullable parameter needs a default value',
+      _ => null,
+    };
+  }
+
+  /// The `@ConfigKey` default, which replaces the parameter's own.
+  String? get _defaultCode => configDefault?.toSource() ?? parameter.defaultValueCode;
+
+  /// Whether the key must be present, through `required: true` or `useDefault: never`.
+  bool get _required => required || useDefault == .never;
+
+  String get _combinator {
+    final optional = (parameter.isOptional || configDefault != null) && !_required;
+    final when = switch (useDefault) {
+      null || .never || .whenMissing => '',
+      final mode => ', fallbackWhen: ConfigFallbackBehavior.${mode.name}',
+    };
+    return switch ((optional, nullable, _defaultCode)) {
       (false, false, _) => '',
       (false, true, _) => '.nullable',
-      (true, false, final d?) => '.withDefault($d)',
-      (true, true, null) => '.optional',
-      (true, true, final d?) => '.withNullableDefault($d)',
-      (true, false, null) => throw InvalidGenerationSource(
-          '${parameter.displayName}: an optional non-nullable parameter needs a default value',
-          element: parameter,
-        ),
+      (true, false, final d?) => '.withDefault($d$when)',
+      (true, true, null || 'null') when when.isEmpty => '.optional',
+      (true, true, final d) => '.withNullableDefault(${d ?? 'null'}$when)',
+      (true, false, null) => throw StateError('${parameter.displayName} has no default; problem() reports this'),
     };
-
-    return '$at.read($readerExpression$fallback)';
   }
+
+  /// Whether [expression] can be the default of [parameter], allowing an int literal for a double.
+  bool _assignable(TypeSystem typeSystem, Expression expression) => switch (expression.staticType) {
+    _ when expression is IntegerLiteral && typeSystem.promoteToNonNull(parameter.type).isDartCoreDouble => true,
+    final type? => typeSystem.isAssignableTo(type, parameter.type),
+    null => false,
+  };
 
   String get argument => switch (parameter.isNamed) {
     true => '${parameter.displayName}: $local',

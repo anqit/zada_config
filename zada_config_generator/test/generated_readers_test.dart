@@ -177,6 +177,19 @@ void main() {
     });
   });
 
+  group('config keys', () {
+    _presence<Defaults>('follow their defaults', $DefaultsReader, const {
+      'port': 1, 'ratio': 0.5, 'retries': 1, 'level': 1, 'tag': 1, 'count': 1,
+    }, {
+      'port': ((d) => d.port, _default(80)),
+      'ratio': ((d) => d.ratio, _default(2.0)),
+      'retries': ((d) => d.retries, (_value(3), _value(3), _fails<WrongTypeFailure>())),
+      'level': ((d) => d.level, (_value(null), _value(null), _value(null))),
+      'tag': ((d) => d.tag, _requiredNullable),
+      'count': ((d) => d.count, _required),
+    });
+  });
+
   group('nested schemas', () {
     const inners = { 'a': { 'x': 10 }, 'b': { 'x': 20 }, 'c': { 'x': 30 }, 'd': { 'x': 40 }, 'e': { 'x': 50 } };
 

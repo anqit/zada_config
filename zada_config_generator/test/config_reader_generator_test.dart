@@ -632,6 +632,66 @@ class Uses(@ConfigKey.reader('port') final int? port);
     });
   });
 
+  group('config keys', () {
+    test('defaultValue, useDefault and required', () async {
+      final output = await _generated('''
+class const Seconds(final int value);
+
+@ConfigSchema()
+final ConfigReader<Seconds> seconds = ConfigReader.integer.map(Seconds.new);
+
+@ConfigSchema(name: 'port')
+final ConfigReader<int?> portReader = ConfigReader.integer.map((p) => p == 0 ? null : p);
+
+@ConfigSchema()
+class Uses(
+  @ConfigKey(null, defaultValue: 80) final int port,
+  @ConfigKey(null, defaultValue: Seconds(5)) final Seconds timeout,
+  @ConfigKey(null, defaultValue: null) final String? name,
+  [
+    @ConfigKey(null, defaultValue: 2) final double ratio = 1.5,
+    @ConfigKey(null, useDefault: .whenNull) final int retries = 3,
+    @ConfigKey(null, useDefault: .whenInvalid) final int? level,
+    @ConfigKey(null, required: true) final int? tag,
+    @ConfigKey(null, required: true) final int count = 1,
+    @ConfigKey.reader('port', useDefault: .whenNull) final int metrics = 9090,
+    @ConfigKey(null, useDefault: .never) final int? link,
+    @ConfigKey(null, required: true, useDefault: .never) final int limit = 5,
+  ]
+);
+''');
+
+      expect(output, _code("cursor.at('port').read(ConfigReader.integer.withDefault(80))"));
+      expect(output, _code("cursor.at('timeout').read(seconds.withDefault(Seconds(5)))"));
+      expect(output, _code("cursor.at('name').read(ConfigReader.string.optional)"));
+      expect(output, _code("cursor.at('ratio').read(ConfigReader.doubleReader.withDefault(2))"));
+      expect(output, _code(
+        "cursor.at('retries').read(ConfigReader.integer.withDefault(3, fallbackWhen: ConfigFallbackBehavior.whenNull",
+      ));
+      expect(output, _code(
+        "cursor.at('level').read(ConfigReader.integer.withNullableDefault(null, fallbackWhen: ConfigFallbackBehavior.whenInvalid",
+      ));
+      expect(output, _code("cursor.at('tag').read(ConfigReader.integer.nullable)"));
+      expect(output, _code("cursor.at('count').read(ConfigReader.integer)"));
+      expect(output, _code("cursor.at('link').read(ConfigReader.integer.nullable)"));
+      expect(output, _code("cursor.at('limit').read(ConfigReader.integer)"));
+      expect(output, _code(
+        "cursor.at('metrics').read(portReader.withDefault(9090, fallbackWhen: ConfigFallbackBehavior.whenNull",
+      ));
+    });
+
+    test('defaults are checked', () async {
+      final error = await _errorOf('config_key_defaults_are_checked');
+
+      expect(error, contains('Uses: 5 parameters have an invalid default'));
+      expect(error, contains("port (int): defaultValue 'eighty' is a String"));
+      expect(error, contains("a (int): required: true can't be combined with useDefault: whenNull"));
+      expect(error, contains('b (int?): defaultValue is never used when the key is required'));
+      expect(error, contains('c (int): useDefault: whenNull has no default to use; add defaultValue'));
+      expect(error, contains('d (int): defaultValue is never used when the key is required'));
+    });
+  });
+
   group('function builders', () {
     test('top-level functions and static methods build schemas', () async {
       final output = await _generated('''
