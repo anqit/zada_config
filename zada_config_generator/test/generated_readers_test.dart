@@ -1,6 +1,7 @@
 import 'package:test/test.dart';
 import 'package:zada_config/zada_config.dart';
 
+import 'fixtures/collections.dart';
 import 'fixtures/endpoint.dart';
 import 'fixtures/instances.dart';
 import 'fixtures/presence.dart';
@@ -212,6 +213,30 @@ void main() {
       final failures = await _failures($NestedReader, { ...inners, 'a': { 'x': 'abc' }, 'b': 5 });
 
       expect(failures.map((f) => f.toString()), [ contains('.a.x'), contains('.b') ]);
+    });
+  });
+
+  group('collections', () {
+    test('read every item with its reader', () async {
+      final inventory = await _read($InventoryReader, {
+        'items': [ { 'name': 'a' }, { 'name': 'b' } ],
+        'counts': { 'a': 1, 'b': 2 },
+        'slots': [ 1, null ],
+      });
+
+      expect(inventory.items.map((i) => i.name), [ 'a', 'b' ]);
+      expect(inventory.counts, { 'a': 1, 'b': 2 });
+      expect(inventory.slots, [ 1, null ]);
+    });
+
+    test('report every failing item', () async {
+      final failures = await _failures($InventoryReader, {
+        'items': [ { 'name': 1 }, {} ],
+        'counts': { 'a': null },
+        'slots': [ 'x' ],
+      });
+
+      expect(failures, hasLength(4));
     });
   });
 

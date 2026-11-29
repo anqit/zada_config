@@ -112,4 +112,34 @@ void main() {
       expect(await _readAt(strict, 'nullParent.child'), _fails<WrongTypeFailure>(contains('.nullParent.child')));
     });
   });
+
+  group('collections', () {
+    final config = {
+      'list': [ 1, 2 ],
+      'withNull': [ 1, null ],
+      'map': { 'a': 1, 'b': 2 },
+      'bad': [ 1, 'x', 'y' ],
+    };
+
+    test('listOf reads every item', () async =>
+        expect(await _readAt(ConfigReader.listOf(integer), 'list', config), _ok([ 1, 2 ])));
+
+    test('mapOf reads every value', () async =>
+        expect(await _readAt(ConfigReader.mapOf(integer), 'map', config), _ok({ 'a': 1, 'b': 2 })));
+
+    test('a null item fails a non-null item reader', () async =>
+        expect(await _readAt(ConfigReader.listOf(integer), 'withNull', config), _wrongType));
+
+    test('a nullable item reader keeps a null item', () async =>
+        expect(await _readAt(ConfigReader.listOf(integer.nullable), 'withNull', config), _ok([ 1, null ])));
+
+    test('every failing item is reported', () async {
+      final result = await _readAt(ConfigReader.listOf(integer), 'bad', config);
+
+      expect(result, isA<Failure<Object?>>().having((f) => f.failures, 'failures', hasLength(2)));
+    });
+
+    test('a non-list fails', () async =>
+        expect(await _readAt(ConfigReader.listOf(integer), 'map', config), _wrongType));
+  });
 }

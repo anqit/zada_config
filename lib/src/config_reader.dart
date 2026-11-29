@@ -122,6 +122,13 @@ final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor)
   static ConfigReader<List<V>> mapItems<V>(ConfigResult<V> Function(int, ConfigCursor) f) =>
       itemCursors.mapResult((items) => ConfigResult.sequence(items.mapIndexed(_readPair(f))));
 
+  /// Reads a list, reading each item with [item].
+  static ConfigReader<List<A>> listOf<A>(ConfigReader<A> item) => mapItems((_, cursor) => cursor.read(item));
+
+  /// Reads a map, reading each value with [value].
+  static ConfigReader<Map<String, A>> mapOf<A>(ConfigReader<A> value) =>
+      mapFields((key, cursor) => cursor.read(value).map((v) => (key, v)));
+
   static ConfigReader<Never> invalid(String message) =>
       ConfigReader((c) => Failure.of(InvalidValueFailure(c._path, c._node, message)));
 

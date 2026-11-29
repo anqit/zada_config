@@ -8,7 +8,8 @@ methods.
 | file | job | main types |
 |---|---|---|
 | `library_readers.dart` | Find what one library declares: its readers and its schemas, plus any misused annotations. | `Reader`, `Schema`, `LibraryReaders` |
-| `reader_scope.dart` | Work out which readers a library can see, and choose one for each parameter. | `ReaderScope`, `VisibleReader`, `Lookup` |
+| `reader_scope.dart` | Work out which readers a library can see. | `ReaderScope`, `VisibleReader` |
+| `derivation.dart` | Work out how each parameter is read, from the readers in scope and the rules that combine them. | `Deriver`, `Derivation`, `Target` |
 | `config_reader_generator.dart` | Write out the code for each schema. | `ConfigReaderGenerator`, `_Field` |
 
 ## Flow
@@ -25,9 +26,9 @@ on each library. `source_gen:combining_builder` then merges the output into the 
 2. If there are no schemas, it outputs nothing.
 3. `ReaderScope.of(library)` collects every reader visible from the library: built-ins, the library's own readers
    (generated ones included), and readers reached through imports and exports, respecting prefixes and `show`/`hide`.
-4. `_generate(schema)` runs for each schema:
-   - it looks up a reader for every builder parameter;
-   - if any lookup fails, it reports all the failures together, with hints;
+4. `Deriver.schema(schema)` derives a reader for every builder parameter, giving a `Build`.
+5. `_generate(build)` runs for each schema:
+   - if any derivation is unresolved, it reports all the failures together, with hints;
    - otherwise it emits one `final ConfigReader<T> $TReader = ConfigReader((cursor) { ... });`.
 
    Readers for instance methods are getters instead, collected into one extension per class (see below).
@@ -146,16 +147,22 @@ libraries are scanned once.
 A `Reader` plus the exact expression used to refer to it from the current library, for example `d.millisReader` through
 a prefixed import.
 
-### `Lookup`
+### `Derivation`
 
-The result of choosing a reader for one parameter:
+How a value is read, as a tree. `expression` is the source text that reads it, or `null` when the tree has an
+`Unresolved` leaf.
 
-- `Found` is the one reader to use.
-- `Ambiguous` means several unnamed readers match.
-- `UnknownName` means `@ConfigKey.reader('x')` names a reader that isn't in scope.
-- `WrongType` means the named reader reads a different type.
-- `OtherReceiver` means the named reader is an instance reader of a different class.
-- `Missing` means no unnamed reader matches.
+- `Declared` is a reader in scope, declared with `@ConfigSchema` or built in.
+- `Collection` reads a list's items or a map's values with its own `Derivation`, wrapped in `ConfigReader.listOf` or
+  `ConfigReader.mapOf`.
+- `Build` is a schema with a `Derivation` for each builder parameter. `unresolved` lists the parameters that have no
+  reader.
+- `Unresolved` leaves say why no reader was found:
+  - `Ambiguous` means several unnamed readers match.
+  - `UnknownName` means `@ConfigKey.reader('x')` names a reader that isn't in scope.
+  - `WrongType` means the named reader reads a different type.
+  - `OtherReceiver` means the named reader is an instance reader of a different class.
+  - `Missing` means no unnamed reader matches.
 
 ## Key functions
 
@@ -167,7 +174,7 @@ The result of choosing a reader for one parameter:
   - classes, constructors, and functions that aren't readers become schemas, through `_declareSchema`;
   - setters, instance members of extensions, and instance members of generic classes are rejected;
   - anything else matched by `_shapeOf` becomes a `Reader`, and no match is a problem.
-- `_shapeOf` recognises the three reader shapes from the declared type.
+- `_shapeOf` recognises a reader's `shape` from the declared type.
 - `_classConstructor` picks the constructor for a class-level annotation: primary first, then unnamed, then the only
   generative constructor.
 - The final checks cover:
@@ -177,34 +184,50 @@ The result of choosing a reader for one parameter:
     aren't instance members;
   - unique generated reader names, per class for instance readers.
 
-### Scope and lookup (`ReaderScope`)
+### Scope (`ReaderScope`)
 
 - The constructor adds the built-ins and the library's own readers, then walks the imports.
   - `_search` follows exports recursively, adding the import's prefix and combining `show`/`hide` filters along the
     way. It skips private names and instance readers, and guards against export cycles.
   - It then repeats the name-uniqueness check over everything visible.
-- `lookup(parameter, receiver)` only considers readers that are `usableOn(receiver)`. It works in one of two ways:
+- `named(name)` finds a reader by name.
+- `defaultsFor(target, receiver)` gathers the unnamed readers that are `usableOn(receiver)` and pass `accepts`. If a
+  nullable candidate exists for a nullable target, only the nullable ones are returned. So an unnamed builder returning
+  `T?` becomes the default for `T?` fields in scope. Give it a `name:` to use it only where `@ConfigKey.reader` asks
+  for it.
+
+### Derivation (`Deriver`)
+
+- `field(parameter, receiver)` derives one parameter of a schema on `receiver`, which is `null` unless the schema is an
+  instance method:
   - **With `@ConfigKey.reader('x')`**, it finds the reader by name, then checks it with `fits`.
-  - **Without**, `_defaultsFor` gathers the unnamed readers that pass `accepts`. If a nullable candidate exists for a
-    nullable parameter, it's preferred. Exactly one candidate gives `Found`; more than one gives `Ambiguous`. So an
-    unnamed builder returning `T?` becomes the default for `T?` fields in scope. Give it a `name:` to use it only where
-    `@ConfigKey.reader` asks for it.
+  - **Without**, it calls `derive`.
+- `derive(target, receiver)` applies the rules in order:
+  1. exactly one of `defaultsFor` gives `Declared`, and more than one gives `Ambiguous`;
+  2. a `List<E>` or a `Map<String, E>` gives a `Collection`, deriving `E` the same way and adding `.nullable` for a
+     nullable `E`. This repeats for nested collections, and a declared reader for the collection type always comes
+     first;
+  3. anything else is `Missing`.
+- Derivations work on a `Target`: the type promoted to non-null, whether it's nullable, whether its reader may produce
+  `null`, and the declared type for messages. `targetOf` builds one for a parameter and `itemTarget` for a
+  collection's items.
 - `accepts` and `fits` do the type matching:
   - `accepts` is used for default readers and requires the exact type.
   - `fits` is used for named readers and allows a subtype, since naming a reader is an explicit choice.
-  - Both refuse a nullable reader for a parameter that can't take `null`.
+  - Both refuse a nullable reader for a target that can't take `null`.
 - `globalReaders` is used only for error messages. It scans every non-SDK library plus the package's `lib/`, so an error
   can say "found X in Y, import it here".
 
 ### Code output (`ConfigReaderGenerator`)
 
 - `_generateAll` groups the schemas by `receiver`, wrapping each class's readers in its `$OwnerReaders` extension.
-- `_generate` does the lookups, the error reporting and the output for one schema.
-- `_describe` turns a failed `Lookup` into a message with a hint:
+- `_generate` does the error reporting and the output for one schema's `Build`.
+- `_describe` walks an unresolved `Derivation` down to its leaf, and turns it into a message with a hint:
   - for `UnknownName`, whether the name exists elsewhere and needs importing;
   - for `OtherReceiver`, and for `Missing` when only another class's instance reader matches, that the reader is only
     usable on its class;
-  - for `Missing`, which named readers could be picked, or that the type needs a `@ConfigSchema`.
+  - for `Missing`, which named readers could be picked, or that the type needs a `@ConfigSchema`;
+  - for a `Collection`, the item type, followed by the item's own reason.
 - `_Field` generates one parameter:
   - `local` is the `$name` variable;
   - `readExpression` is `cursor.at(key).read(reader + combinator)`. The combinator follows Dart's parameter rules:

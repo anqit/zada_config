@@ -6,6 +6,7 @@ import 'package:build/build.dart';
 import 'package:source_gen/source_gen.dart';
 import 'package:zada_config/zada_config.dart';
 
+import 'derivation.dart';
 import 'library_readers.dart';
 import 'reader_scope.dart';
 
@@ -15,7 +16,11 @@ final class const ConfigReaderGenerator() extends Generator {
     final readers = LibraryReaders.of(library.element)..throwProblems();
     return switch (readers.schemas) {
       [] => '',
-      final schemas => await _generateAll(schemas, ReaderScope.of(library.element), buildStep),
+      final schemas => await _generateAll(
+        schemas,
+        Deriver(ReaderScope.of(library.element), library.element.typeSystem),
+        buildStep,
+      ),
     };
   }
 
@@ -23,7 +28,7 @@ final class const ConfigReaderGenerator() extends Generator {
   ///
   /// Instance members are called through an explicit `this`, since a bare name in an extension finds top-level
   /// declarations before the members of the class it extends.
-  static Future<String> _generateAll(List<Schema> schemas, ReaderScope scope, BuildStep buildStep) async {
+  static Future<String> _generateAll(List<Schema> schemas, Deriver deriver, BuildStep buildStep) async {
     final byReceiver = <InterfaceElement?, List<Schema>>{};
     for (final schema in schemas) {
       (byReceiver[schema.receiver] ??= []).add(schema);
@@ -32,41 +37,39 @@ final class const ConfigReaderGenerator() extends Generator {
       if (byReceiver.keys.any((receiver) => receiver != null)) '// ignore_for_file: unnecessary_this',
       for (final MapEntry(key: receiver, value: schemas) in byReceiver.entries)
         switch (receiver) {
-          null => [ for (final schema in schemas) await _generate(schema, scope, buildStep) ].join('\n\n'),
+          null => [ for (final schema in schemas) await _generate(deriver.schema(schema), deriver, buildStep) ].join('\n\n'),
           final owner => [
             'extension ${generatedExtensionName(owner)} on ${owner.displayName} {',
-            for (final schema in schemas) await _generate(schema, scope, buildStep),
+            for (final schema in schemas) await _generate(deriver.schema(schema), deriver, buildStep),
             '}',
           ].join('\n'),
         },
     ].join('\n\n');
   }
 
-  static Future<String> _generate(Schema schema, ReaderScope scope, BuildStep buildStep) async {
+  static Future<String> _generate(Build build, Deriver deriver, BuildStep buildStep) async {
+    final Build(:schema, :fields) = build;
     final typeSystem = schema.builder.library.typeSystem;
-    final lookups = [
-      for (final parameter in schema.builder.formalParameters) (parameter, scope.lookup(parameter, schema.receiver)),
-    ];
 
-    final unresolved = lookups.where((l) => l.$2 is! Found).toList();
+    final unresolved = build.unresolved;
     if (unresolved.isNotEmpty) {
       final global = await globalReaders(buildStep);
       throw InvalidGenerationSource(
         [
           '${schema.label}: ${unresolved.length} ${unresolved.length == 1 ? 'parameter has' : 'parameters have'} no reader',
-          for (final (parameter, lookup) in unresolved)
-            '  ${_describe(parameter, lookup, schema.receiver, scope, global, typeSystem)}',
+          for (final (parameter, derivation) in unresolved)
+            '  ${_describe(parameter, derivation, schema.receiver, deriver.scope, global, typeSystem)}',
         ].join('\n'),
         element: schema.builder,
       );
     }
 
-    final fields = [
-      for (final (parameter, lookup) in lookups)
+    final generated = [
+      for (final (parameter, derivation) in fields)
         _Field(
           parameter,
           keyOf(parameter),
-          (lookup as Found).reader.expression,
+          derivation.expression!,
           typeSystem.isNullable(parameter.type),
           useDefaultOf(parameter),
           await _configDefault(parameter, buildStep),
@@ -74,7 +77,7 @@ final class const ConfigReaderGenerator() extends Generator {
         ),
     ];
 
-    final invalid = [ for (final field in fields) ?field.problem(typeSystem) ];
+    final invalid = [ for (final field in generated) ?field.problem(typeSystem) ];
     if (invalid.isNotEmpty) {
       throw InvalidGenerationSource(
         [
@@ -91,11 +94,11 @@ final class const ConfigReaderGenerator() extends Generator {
         null => 'final $type ${schema.readerName} = ConfigReader((cursor) {',
         _ => '$type get ${schema.readerName} => ConfigReader((cursor) {',
       });
-    for (final field in fields) {
+    for (final field in generated) {
       buffer.writeln('  final ${field.local} = ${field.readExpression};');
     }
     buffer
-      ..writeln('  return ${_combine(fields, schema.invocation)};')
+      ..writeln('  return ${_combine(generated, schema.invocation)};')
       ..writeln("})${schema.nullable ? '.notNullNode' : '.notNull'};");
 
     return buffer.toString();
@@ -142,37 +145,51 @@ final class const ConfigReaderGenerator() extends Generator {
 
   static String _describe(
     FormalParameterElement parameter,
-    Lookup lookup,
+    Derivation derivation,
     InterfaceElement? receiver,
     ReaderScope scope,
     List<Reader> global,
     TypeSystem typeSystem,
   ) {
-    final type = parameter.type.getDisplayString();
-    final subject = '${parameter.displayName} ($type)';
+    final target = targetOf(parameter, typeSystem);
+    return '${parameter.displayName} (${target.display}): '
+        '${_reason(target, derivation, receiver, scope, global, typeSystem)}';
+  }
+
+  /// Why [derivation] found no reader for [target].
+  static String _reason(
+    Target target,
+    Derivation derivation,
+    InterfaceElement? receiver,
+    ReaderScope scope,
+    List<Reader> global,
+    TypeSystem typeSystem,
+  ) {
     String locations(Iterable<Reader> readers) => readers.map((r) => r.location).join(', ');
 
-    return switch (lookup) {
-      Found() => subject,
-      Ambiguous(:final candidates) =>
-          '$subject: multiple readers in scope: ${candidates.map((c) => c.expression).join(', ')}',
+    final type = target.display;
+    return switch (derivation) {
+      Declared() || Build() => throw StateError('only unresolved derivations are described'),
+      Ambiguous(:final candidates) => 'multiple readers in scope: ${candidates.map((c) => c.expression).join(', ')}',
       UnknownName(:final name) => switch (global.where((r) => r.name == name)) {
-        final found when found.isNotEmpty => "$subject: reader '$name' is not in scope; found ${locations(found)}, import it here",
-        _ => "$subject: no @ConfigSchema(name: '$name') found",
+        final found when found.isNotEmpty => "reader '$name' is not in scope; found ${locations(found)}, import it here",
+        _ => "no @ConfigSchema(name: '$name') found",
       },
-      WrongType(:final reader) => "$subject: reader '${reader.name}' (${reader.location}) reads ${reader.typeName}, not $type",
-      OtherReceiver(:final reader) => "$subject: reader '${reader.name}' (${reader.location}) ${_onlyOn(reader)}",
+      WrongType(:final reader) => "reader '${reader.name}' (${reader.location}) reads ${reader.typeName}, not $type",
+      OtherReceiver(:final reader) => "reader '${reader.name}' (${reader.location}) ${_onlyOn(reader)}",
+      Collection(:final kind, :final item, :final items) =>
+          'no reader for its ${kind.role} (${item.display}): ${_reason(item, items, receiver, scope, global, typeSystem)}',
       Missing() => switch ((
-        scope.namedFor(parameter, receiver),
-        global.where((r) => r.name == null && accepts(typeSystem, parameter, r)).toList(),
+        scope.namedFor(target, receiver),
+        global.where((r) => r.name == null && accepts(typeSystem, target, r)).toList(),
       )) {
         (final named, _) when named.isNotEmpty =>
-            '$subject: no default reader; named readers in scope: ${named.map((r) => r.name).join(', ')}'
+            'no default reader; named readers in scope: ${named.map((r) => r.name).join(', ')}'
                 ' - pick one with @ConfigKey(reader: ...)',
         (_, final found) when found.any((r) => r.usableOn(receiver)) =>
-            '$subject: not in scope; found ${locations(found.where((r) => r.usableOn(receiver)))}, import it here',
-        (_, [ final reader, ... ]) => '$subject: ${reader.location} ${_onlyOn(reader)}',
-        _ => '$subject: annotate the type or a ConfigReader<${type.replaceAll('?', '')}> with @ConfigSchema',
+            'not in scope; found ${locations(found.where((r) => r.usableOn(receiver)))}, import it here',
+        (_, [ final reader, ... ]) => '${reader.location} ${_onlyOn(reader)}',
+        _ => 'annotate the type or a ConfigReader<${type.replaceAll('?', '')}> with @ConfigSchema',
       },
     };
   }
@@ -234,9 +251,8 @@ final class const _Field(
     };
   }
 
-  /// Whether [expression] can be the default of [parameter], allowing an int literal for a double.
+  /// Whether [expression] can be the default of [parameter].
   bool _assignable(TypeSystem typeSystem, Expression expression) => switch (expression.staticType) {
-    _ when expression is IntegerLiteral && typeSystem.promoteToNonNull(parameter.type).isDartCoreDouble => true,
     final type? => typeSystem.isAssignableTo(type, parameter.type),
     null => false,
   };

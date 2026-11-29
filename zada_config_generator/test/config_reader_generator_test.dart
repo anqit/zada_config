@@ -89,6 +89,17 @@ class Flags({ @ConfigKey('is-on') required final bool on, final Uri? link });
       expect(output, _code('Flags(on: \$on, link: \$link)'));
     });
 
+    test('raw maps and lists use the built-in raw readers', () async {
+      final output = await _generated('''
+@ConfigSchema()
+class Raw(final Map<String, dynamic> map, final List<dynamic> list, final Map<String, Object?> objects);
+''');
+
+      expect(output, _code(r"cursor.at('map').read(ConfigReader.rawMap)"));
+      expect(output, _code(r"cursor.at('list').read(ConfigReader.rawList)"));
+      expect(output, _code(r"cursor.at('objects').read(ConfigReader.rawMap)"));
+    });
+
     test('schema readers reject an explicit null', () async {
       final output = await _generated('''
 @ConfigSchema()
@@ -650,7 +661,7 @@ class Uses(
   @ConfigKey(null, defaultValue: Seconds(5)) final Seconds timeout,
   @ConfigKey(null, defaultValue: null) final String? name,
   [
-    @ConfigKey(null, defaultValue: 2) final double ratio = 1.5,
+    @ConfigKey(null, defaultValue: 2.0) final double ratio = 1.5,
     @ConfigKey(null, useDefault: .whenNull) final int retries = 3,
     @ConfigKey(null, useDefault: .whenInvalid) final int? level,
     @ConfigKey(null, required: true) final int? tag,
@@ -665,7 +676,7 @@ class Uses(
       expect(output, _code("cursor.at('port').read(ConfigReader.integer.withDefault(80))"));
       expect(output, _code("cursor.at('timeout').read(seconds.withDefault(Seconds(5)))"));
       expect(output, _code("cursor.at('name').read(ConfigReader.string.optional)"));
-      expect(output, _code("cursor.at('ratio').read(ConfigReader.doubleReader.withDefault(2))"));
+      expect(output, _code("cursor.at('ratio').read(ConfigReader.doubleReader.withDefault(2.0))"));
       expect(output, _code(
         "cursor.at('retries').read(ConfigReader.integer.withDefault(3, fallbackWhen: ConfigFallbackBehavior.whenNull",
       ));
@@ -684,8 +695,9 @@ class Uses(
     test('defaults are checked', () async {
       final error = await _errorOf('config_key_defaults_are_checked');
 
-      expect(error, contains('Uses: 5 parameters have an invalid default'));
+      expect(error, contains('Uses: 6 parameters have an invalid default'));
       expect(error, contains("port (int): defaultValue 'eighty' is a String"));
+      expect(error, contains('ratio (double): defaultValue 2 is a int'));
       expect(error, contains("a (int): required: true can't be combined with useDefault: whenNull"));
       expect(error, contains('b (int?): defaultValue is never used when the key is required'));
       expect(error, contains('c (int): useDefault: whenNull has no default to use; add defaultValue'));
@@ -752,6 +764,60 @@ class Uses([ final Server? backup ]);
       final error = await _errorOf('unnamed_extension_members_are_rejected');
 
       expect(error, contains("@ConfigSchema can't be used on members of an unnamed extension; name the extension"));
+    });
+  });
+
+  group('collections', () {
+    test('lists and maps with string keys are read with their items\' readers', () async {
+      final output = await _generated('''
+@ConfigSchema()
+class Server(final String host);
+
+@ConfigSchema()
+class Fleet(
+  final List<Server> servers,
+  final Map<String, Server> byName,
+  final List<int?> ports,
+  final List<List<String>> groups,
+  final List<String>? tags,
+  [ final Map<String, double> weights = const {}, ]
+);
+''');
+
+      expect(output, _code(r"cursor.at('servers').read(ConfigReader.listOf($ServerReader))"));
+      expect(output, _code(r"cursor.at('byName').read(ConfigReader.mapOf($ServerReader))"));
+      expect(output, _code(r"cursor.at('ports').read(ConfigReader.listOf(ConfigReader.integer.nullable))"));
+      expect(output, _code(r"cursor.at('groups').read(ConfigReader.listOf(ConfigReader.listOf(ConfigReader.string)))"));
+      expect(output, _code(r"cursor.at('tags').read(ConfigReader.listOf(ConfigReader.string).nullable)"));
+      expect(output, _code(r"cursor.at('weights').read(ConfigReader.mapOf(ConfigReader.doubleReader).withDefault(const {})"));
+    });
+
+    test('a declared reader for a collection is used over a derived one', () async {
+      final output = await _generated('''
+@ConfigSchema()
+final ConfigReader<List<int>> csv = ConfigReader.string.map((s) => s.split(',').map(int.parse).toList());
+
+@ConfigSchema()
+class Uses(final List<int> ports);
+''');
+
+      expect(output, _code(r"cursor.at('ports').read(csv)"));
+    });
+
+    test('collection items need a reader', () async {
+      final error = await _errorOf('collection_items_need_a_reader');
+
+      expect(error, contains(
+        'list (List<Unknown>): no reader for its items (Unknown): '
+        'annotate the type or a ConfigReader<Unknown> with @ConfigSchema',
+      ));
+      expect(error, contains(
+        'nested (Map<String, List<Unknown>>): no reader for its values (List<Unknown>): '
+        'no reader for its items (Unknown): annotate the type or a ConfigReader<Unknown> with @ConfigSchema',
+      ));
+      expect(error, contains(
+        'keyed (Map<int, String>): annotate the type or a ConfigReader<Map<int, String>> with @ConfigSchema',
+      ));
     });
   });
 

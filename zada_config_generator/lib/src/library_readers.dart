@@ -421,6 +421,8 @@ List<Reader> builtInReaders(LibraryElement library) {
       (types.numType, 'ConfigReader.number'),
       (types.boolType, 'ConfigReader.boolean'),
       (core.classes.firstWhere((c) => c.name == 'Uri').thisType, 'ConfigReader.uri'),
+      (types.mapType(types.stringType, types.dynamicType), 'ConfigReader.rawMap'),
+      (types.listType(types.dynamicType), 'ConfigReader.rawList'),
     ])
       Reader(type, false, null, expression, '', ReaderShape.value, '$expression (built in)'),
   ];

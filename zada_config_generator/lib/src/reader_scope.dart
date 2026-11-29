@@ -4,18 +4,11 @@ import 'package:build/build.dart';
 import 'package:glob/glob.dart';
 import 'package:source_gen/source_gen.dart';
 
+import 'derivation.dart';
 import 'library_readers.dart';
 
 /// A reader as seen from a library, with the expression that refers to it there.
 final class const VisibleReader(final Reader reader, final String expression);
-
-sealed class const Lookup();
-final class const Found(final VisibleReader reader) extends Lookup;
-final class const Ambiguous(final List<VisibleReader> candidates) extends Lookup;
-final class const UnknownName(final String name) extends Lookup;
-final class const WrongType(final Reader reader) extends Lookup;
-final class const OtherReceiver(final Reader reader) extends Lookup;
-final class const Missing() extends Lookup;
 
 final class ReaderScope {
   final TypeSystem _typeSystem;
@@ -48,34 +41,24 @@ final class ReaderScope {
     }
   }
 
-  /// The named readers a schema on [receiver] could use for [parameter].
-  List<Reader> namedFor(FormalParameterElement parameter, InterfaceElement? receiver) => [
+  /// The named readers a schema on [receiver] could use for [target].
+  List<Reader> namedFor(Target target, InterfaceElement? receiver) => [
     for (final reader in _visible.keys)
-      if (reader.name != null && reader.usableOn(receiver) && accepts(_typeSystem, parameter, reader)) reader,
+      if (reader.name != null && reader.usableOn(receiver) && accepts(_typeSystem, target, reader)) reader,
   ];
 
-  /// The reader for [parameter] of a schema on [receiver]; [receiver] is `null` unless the schema is an instance method.
-  Lookup lookup(FormalParameterElement parameter, InterfaceElement? receiver) => switch (readerNameOf(parameter)) {
-    final name? => switch (_visible.values.where((v) => v.reader.name == name).firstOrNull) {
-      null => UnknownName(name),
-      final visible when !visible.reader.usableOn(receiver) => OtherReceiver(visible.reader),
-      final visible when fits(_typeSystem, parameter, visible.reader) => Found(visible),
-      final visible => WrongType(visible.reader),
-    },
-    null => switch (_defaultsFor(parameter, receiver)) {
-      [ final reader ] => Found(reader),
-      [ _, _, ... ] && final candidates => Ambiguous(candidates),
-      _ => const Missing(),
-    },
-  };
+  /// The reader named [name], if one is in scope.
+  VisibleReader? named(String name) => _visible.values.where((v) => v.reader.name == name).firstOrNull;
 
-  List<VisibleReader> _defaultsFor(FormalParameterElement parameter, InterfaceElement? receiver) {
+  /// The unnamed readers a schema on [receiver] could use for [target]; a nullable reader is preferred for a nullable
+  /// target.
+  List<VisibleReader> defaultsFor(Target target, InterfaceElement? receiver) {
     final matching = [
       for (final visible in _visible.values)
-        if (visible.reader.name == null && visible.reader.usableOn(receiver) && accepts(_typeSystem, parameter, visible.reader))
+        if (visible.reader.name == null && visible.reader.usableOn(receiver) && accepts(_typeSystem, target, visible.reader))
           visible,
     ];
-    final preferNullable = _typeSystem.isNullable(parameter.type);
+    final preferNullable = target.nullable;
     return [ preferNullable, !preferNullable ]
         .map((nullable) => matching.where((v) => v.reader.nullable == nullable).toList())
         .firstWhere((readers) => readers.isNotEmpty, orElse: () => const []);
@@ -106,21 +89,14 @@ final class ReaderScope {
       });
 }
 
-/// Whether [reader] reads exactly [parameter]'s type and may produce a value it can hold.
-bool accepts(TypeSystem typeSystem, FormalParameterElement parameter, Reader reader) {
-  final type = typeSystem.promoteToNonNull(parameter.type);
-  return typeSystem.isSubtypeOf(reader.type, type) && typeSystem.isSubtypeOf(type, reader.type)
-      && (!reader.nullable || _acceptsNull(parameter, typeSystem));
-}
+/// Whether [reader] reads exactly [target]'s type and may produce a value it can hold.
+bool accepts(TypeSystem typeSystem, Target target, Reader reader) =>
+    typeSystem.isSubtypeOf(reader.type, target.type) && typeSystem.isSubtypeOf(target.type, reader.type)
+        && (!reader.nullable || target.acceptsNull);
 
-/// Whether [reader] can be selected by name for [parameter].
-bool fits(TypeSystem typeSystem, FormalParameterElement parameter, Reader reader) =>
-    typeSystem.isSubtypeOf(reader.type, typeSystem.promoteToNonNull(parameter.type))
-        && (!reader.nullable || _acceptsNull(parameter, typeSystem));
-
-/// Whether [parameter] can hold `null`, or has a default that replaces a `null` read.
-bool _acceptsNull(FormalParameterElement parameter, TypeSystem typeSystem) =>
-    typeSystem.isNullable(parameter.type) || ((useDefaultOf(parameter)?.fallbackOnNull ?? false) && hasDefault(parameter));
+/// Whether [reader] can be selected by name for [target].
+bool fits(TypeSystem typeSystem, Target target, Reader reader) =>
+    typeSystem.isSubtypeOf(reader.type, target.type) && (!reader.nullable || target.acceptsNull);
 
 /// Every valid reader declared in the package being built and the libraries it depends on.
 Future<List<Reader>> globalReaders(BuildStep buildStep) async {

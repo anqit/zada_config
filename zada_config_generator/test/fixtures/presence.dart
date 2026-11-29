@@ -30,7 +30,7 @@ class Holder([ @ConfigKey.reader('maybe') final Inner? inner, ]);
 class Defaults(
   @ConfigKey(null, defaultValue: 80) final int port,
   [
-    @ConfigKey(null, defaultValue: 2) final double ratio = 1.5,
+    @ConfigKey(null, defaultValue: 2.0) final double ratio = 1.5,
     @ConfigKey(null, useDefault: .whenNull) final int retries = 3,
     @ConfigKey(null, useDefault: .whenInvalid) final int? level,
     @ConfigKey(null, required: true) final int? tag,
