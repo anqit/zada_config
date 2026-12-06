@@ -1,11 +1,15 @@
 import 'package:test/test.dart';
 import 'package:zada_config/zada_config.dart';
 
+import 'fixtures/choices.dart';
 import 'fixtures/collections.dart';
 import 'fixtures/endpoint.dart';
+import 'fixtures/foreign.dart';
 import 'fixtures/instances.dart';
+import 'fixtures/prefixed.dart';
 import 'fixtures/presence.dart';
 import 'fixtures/server.dart';
+import 'fixtures/shapes.dart';
 import 'fixtures/service.dart';
 
 Future<A> _read<A>(ConfigReader<A> reader, Map<String, dynamic> config) => ConfigSource.fromMap(config).readOrThrow(reader);
@@ -240,6 +244,64 @@ void main() {
     });
   });
 
+  group('builders returning types from other libraries', () {
+    test('read through a prefixed import', () async =>
+        expect((await _read($SecondsReader$hours, { 'hours': 2 })).value, 7200));
+
+    test('read through a typedef', () async =>
+        expect((await _read($ListReader, { 'base': 1, 'steps': 3 })).map((s) => s.value), [ 1, 2, 4 ]));
+  });
+
+  group('enums', () {
+    test('are read by name', () async {
+      final alert = await _read($AlertReader, { 'level': 'high', 'escalation': [ 'low', 'high' ] });
+
+      expect(alert.level, Level.high);
+      expect(alert.escalation, [ Level.low, Level.high ]);
+    });
+
+    test('report an unknown name', () async {
+      final failures = await _failures($AlertReader, { 'level': 'medium' });
+
+      expect(failures, [ isA<InvalidValueFailure>().having((f) => f.toString(), 'message', contains('expected one of low, high')) ]);
+    });
+  });
+
+  group('readers declared as function-typed getters and variables', () {
+    test('are called or wrapped by their type', () async {
+      final climate = await _read($ClimateReader, { 'indoor': 21, 'outdoor': 280 });
+
+      expect(climate.indoor.value, 21);
+      expect(climate.outdoor.value, 280);
+    });
+  });
+
+  group('zada_config imported with a prefix', () {
+    test('reads through the prefix', () async {
+      final engine = await _read($EngineReader, { 'speed': 'fast', 'gears': [ 'slow', 'fast' ], 'cylinders': null });
+
+      expect(engine.speed, Speed.fast);
+      expect(engine.gears, [ Speed.slow, Speed.fast ]);
+      expect(engine.cylinders, 4);
+    });
+
+    test('builds a schema without fields', () async {
+      expect(await _read($IdleReader, {}), isA<Idle>());
+    });
+
+    test('a schema without fields still needs a map', () async {
+      final idle = ConfigReader((cursor) => cursor.at('idle').read($IdleReader));
+
+      expect(await _field(idle, (i) => i, { 'idle': null }), _fails<WrongTypeFailure>());
+      expect(await _field(idle, (i) => i, { 'idle': 5 }), _fails<WrongTypeFailure>());
+    });
+
+    test('a nullable field of a schema without fields reads null as null', () async {
+      expect((await _read($PauseReader, { 'idle': null })).idle, isNull);
+      expect((await _read($PauseReader, { 'idle': <String, dynamic>{} })).idle, isA<Idle>());
+    });
+  });
+
   group('instance readers', () {
     test('call the builder on the instance they were read from', () async {
       final mount = await _read(Paths('/srv').$MountReader, { 'at': { 'path': 'data' }, 'port': 8080 });
@@ -252,6 +314,14 @@ void main() {
       final failures = await _failures(Paths('/srv').$MountReader, { 'at': { 'path': 'data' }, 'port': 'abc' });
 
       expect(failures, [ isA<WrongTypeFailure>() ]);
+    });
+
+    test('read a generic class\'s type parameter with its instance reader', () async {
+      final shelf = Shelf(ConfigReader.integer, const <int>[]);
+
+      expect((await _read(shelf.$ShelfReader, { 'first': 1, 'spare': null, 'rest': [ 2, 3 ] })).stock, [ 1, 2, 3 ]);
+      expect((await _read(shelf.$ShelfReader, { 'first': 1, 'spare': 4, 'rest': <int>[] })).stock, [ 1, 4 ]);
+      expect(await _failures(shelf.$ShelfReader, { 'first': 'one', 'spare': null, 'rest': <int>[] }), [ isA<WrongTypeFailure>() ]);
     });
   });
 

@@ -129,6 +129,16 @@ final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor)
   static ConfigReader<Map<String, A>> mapOf<A>(ConfigReader<A> value) =>
       mapFields((key, cursor) => cursor.read(value).map((v) => (key, v)));
 
+  /// Reads a key with [key], and gives the choice it maps to in [choices].
+  static ConfigReader<A> choice<K, A>(ConfigReader<K> key, Map<K, A> choices) =>
+      key.mapResultWithCursor((cursor, k) => switch (choices.containsKey(k)) {
+        true => Success(choices[k] as A),
+        false => cursor.invalid('unknown value "$k", expected one of ${choices.keys.join(', ')}'),
+      });
+
+  /// Reads the name of one of [values].
+  static ConfigReader<E> byName<E extends Enum>(List<E> values) => choice(string, values.asNameMap());
+
   static ConfigReader<Never> invalid(String message) =>
       ConfigReader((c) => Failure.of(InvalidValueFailure(c._path, c._node, message)));
 

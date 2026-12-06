@@ -1,9 +1,13 @@
 import 'package:analyzer/dart/constant/value.dart';
 import 'package:analyzer/dart/element/element.dart';
+import 'package:analyzer/dart/element/nullability_suffix.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:analyzer/dart/element/type_system.dart';
+import 'package:collection/collection.dart';
 import 'package:source_gen/source_gen.dart';
 import 'package:zada_config/zada_config.dart';
+
+import 'names.dart';
 
 const _schemaChecker = TypeChecker.typeNamed(ConfigSchema, inPackage: 'zada_config');
 const _keyChecker = TypeChecker.typeNamed(ConfigKey, inPackage: 'zada_config');
@@ -14,27 +18,27 @@ final _identifier = RegExp(r'^[A-Za-z_$][A-Za-z0-9_$]*$');
 
 enum ReaderShape { value, call, cursor }
 
-/// A reader of [type], referenced through the top-level name [anchor] followed by [suffix], or through `this` when
-/// it's an instance member of [receiver].
+/// A reader of [type], declared at [ref].
 final class const Reader(
   final DartType type,
   final bool nullable,
   final String? name,
-  final String anchor,
-  final String suffix,
+  final Ref ref,
   final ReaderShape shape,
-  final String location, [
-  final InterfaceElement? receiver,
-]) {
-  String expression(String prefix) {
-    final target = switch (receiver) {
-      null => '$prefix$anchor$suffix',
-      _ => 'this.$anchor$suffix',
-    };
+  final String location,
+) {
+  /// The class this reader is an instance member of, or `null` when it isn't one.
+  InterfaceElement? get receiver => switch (ref) {
+    ThisRef(:final receiver) => receiver,
+    TopLevelRef() => null,
+  };
+
+  String expression(Allocator allocator) {
+    final target = allocator.ref(ref);
     return switch (shape) {
       ReaderShape.value => target,
       ReaderShape.call => '$target()',
-      ReaderShape.cursor => 'ConfigReader($target)',
+      ReaderShape.cursor => '${allocator.configReader}($target)',
     };
   }
 
@@ -72,11 +76,12 @@ final class const Schema(final ExecutableElement builder, final InterfaceType ty
     type,
     nullable,
     name,
-    readerName,
-    '',
+    switch (receiver) {
+      final owner? => ThisRef(owner, readerName),
+      null => TopLevelRef((library: builder.library.uri, name: readerName)),
+    },
     ReaderShape.value,
     '$label in ${builder.library.uri}',
-    receiver,
   );
 
   /// How messages refer to [builder].
@@ -95,32 +100,48 @@ final class const Schema(final ExecutableElement builder, final InterfaceType ty
   };
 }
 
-String? readerNameOf(FormalParameterElement parameter) =>
-    _keyChecker.firstAnnotationOf(parameter)?.getField('reader')?.toStringValue();
-
-String keyOf(FormalParameterElement parameter) =>
-    _keyChecker.firstAnnotationOf(parameter)?.getField('key')?.toStringValue() ?? parameter.displayName;
-
-/// When [parameter]'s default is used, from `@ConfigKey(useDefault:)`; `null` when it doesn't say.
-ConfigFallbackBehavior? useDefaultOf(FormalParameterElement parameter) =>
-    switch (_keyChecker.firstAnnotationOf(parameter)?.getField('useDefault')?.getField('index')?.toIntValue()) {
-      final index? => ConfigFallbackBehavior.values[index],
-      null => null,
-    };
-
-/// Whether `@ConfigKey(required: true)` makes [parameter] required in config.
-bool requiredOf(FormalParameterElement parameter) =>
-    _keyChecker.firstAnnotationOf(parameter)?.getField('required')?.toBoolValue() ?? false;
-
-/// Whether a non-null [parameter] has a default: its own, or from `@ConfigKey(defaultValue:)`.
-bool hasDefault(FormalParameterElement parameter) =>
-    parameter.hasDefaultValue || _keyChecker.firstAnnotationOf(parameter)?.getField('defaultValue')?.isNull == false;
+/// What a parameter's `@ConfigKey` says, or the defaults when it has none.
+final class const KeyOptions(
+  /// The config key, which is the parameter's name unless `key:` gives one.
+  final String key,
+  /// The name of the reader `reader:` picks.
+  final String? reader,
+  /// When the default is used, from `useDefault:`; `null` when it doesn't say.
+  final ConfigFallbackBehavior? useDefault,
+  /// Whether `required: true` makes the key required in config.
+  final bool required,
+  /// Whether `defaultValue:` gives a default.
+  final bool hasDefaultValue,
+) {
+  factory of(FormalParameterElement parameter) {
+    final annotation = _keyChecker.firstAnnotationOf(parameter);
+    return KeyOptions(
+      annotation?.getField('key')?.toStringValue() ?? parameter.displayName,
+      annotation?.getField('reader')?.toStringValue(),
+      switch (annotation?.getField('useDefault')?.getField('index')?.toIntValue()) {
+        final index? => ConfigFallbackBehavior.values[index],
+        null => null,
+      },
+      annotation?.getField('required')?.toBoolValue() ?? false,
+      annotation?.getField('defaultValue')?.isNull == false,
+    );
+  }
+}
 
 /// Whether [value] is a `@ConfigKey` annotation.
 bool isConfigKey(DartObject? value) => switch (value?.type) {
   final type? => _keyChecker.isExactlyType(type),
   null => false,
 };
+
+/// What one `@ConfigSchema` declares: a schema, a reader, or a failure saying why it declares neither.
+sealed class const _Declaration();
+
+final class const _SchemaDeclaration(final Schema schema) extends _Declaration;
+
+final class const _ReaderDeclaration(final Reader reader) extends _Declaration;
+
+final class const _DeclarationFailure(final Element element, final String message) extends _Declaration;
 
 /// The readers and schemas a library declares, and any misuse of the annotations in it.
 final class LibraryReaders {
@@ -133,13 +154,21 @@ final class LibraryReaders {
   factory of(LibraryElement library) => _cache[library] ??= LibraryReaders._(library);
 
   LibraryReaders._(LibraryElement library) {
+    // todo do we need to force evaluation here with .toList()?
     final elements = _annotatable(library).toList();
     for (final element in elements) {
       switch (_schemaChecker.annotationsOf(element).toList()) {
         case []:
           break;
         case [ final annotation ]:
-          _declare(element, _nameOf(annotation), library.typeSystem);
+          switch (_declare(element, _nameOf(annotation), library.typeSystem)) {
+            case _SchemaDeclaration(:final schema):
+              schemas.add(schema);
+            case _ReaderDeclaration(:final reader):
+              readers.add(reader);
+            case _DeclarationFailure(:final element, :final message):
+              problems.add((element, message));
+          }
         case _:
           problems.add((element, '@ConfigSchema can only be applied once; use separate declarations for more readers'));
       }
@@ -168,158 +197,136 @@ final class LibraryReaders {
         throw InvalidGenerationSource(message, element: element);
       case [ (final element, _), ... ]:
         throw InvalidGenerationSource(
-          [ '${problems.length} @ConfigSchema problems', for (final (_, message) in problems) '  $message' ].join('\n'),
+          [
+            '${problems.length} @ConfigSchema problems',
+            for (final (element, message) in problems)
+              switch (_locationOf(element)) {
+                final location? => '  $location: $message',
+                null => '  $message',
+              },
+          ].join('\n'),
           element: element,
         );
     }
   }
 
-  void _declare(Element element, String? name, TypeSystem typeSystem) {
-    switch (element) {
-      case _ when name != null && !_identifier.hasMatch(name):
-        problems.add((element, "reader name '$name' must be a valid Dart identifier"));
-      case ClassElement(typeParameters: [ _, ... ]) && final ClassElement owner
-          || ConstructorElement(enclosingElement: ClassElement(typeParameters: [ _, ... ]) && final ClassElement owner):
-        problems.add((
-          element,
-          "@ConfigSchema can't generate a reader for generic ${owner.displayName}; declare a reader for a specific type instead",
-        ));
-      case final ClassElement element:
-        switch (_classConstructor(element)) {
-          case final constructor?:
-            _declareConstructor(element, constructor, name);
-          case null:
-            problems.add((
-              element,
-              '@ConfigSchema class ${element.displayName} needs a primary, unnamed, or only constructor'
-                  '${_isAbstract(element) ? ' (factories only, since ${element.displayName} is abstract)' : ''};'
-                  ' or annotate the constructor to use',
-            ));
-        }
-      case ConstructorElement(enclosingElement: final ClassElement owner) && final constructor:
-        _declareConstructor(owner, constructor, name);
-      case ConstructorElement() || SetterElement() || InstanceElement() || FormalParameterElement():
-        problems.add((element, '@ConfigSchema must annotate a class, a constructor, a builder function, or a reader'));
-      case FieldElement(isStatic: false, enclosingElement: ExtensionElement())
-          || ExecutableElement(isStatic: false, enclosingElement: ExtensionElement()):
-        problems.add((element, "@ConfigSchema can't be used on instance members of an extension; make it static"));
-      case FieldElement(
-            isStatic: false,
-            enclosingElement: InterfaceElement(typeParameters: [ _, ... ]) && final InterfaceElement owner,
-          )
-          || ExecutableElement(
-            isStatic: false,
-            enclosingElement: InterfaceElement(typeParameters: [ _, ... ]) && final InterfaceElement owner,
-          ):
-        problems.add((
-          element,
-          "@ConfigSchema can't generate instance readers for generic ${owner.displayName}; make it static",
-        ));
-      case Element(enclosingElement: ExtensionElement(name: null)):
-        problems.add((element, "@ConfigSchema can't be used on members of an unnamed extension; name the extension"));
-      case _:
-        switch ((_shapeOf(element), element)) {
-          case ((final shape, final type), _):
-            final receiver = receiverOf(element);
-            final (anchor, suffix) = switch (element.enclosingElement) {
-              _ when receiver != null => (element.displayName, ''),
-              final InstanceElement owner => (owner.displayName, '.${element.displayName}'),
-              _ => (element.displayName, ''),
-            };
-            readers.add(Reader(
-              typeSystem.promoteToNonNull(type),
-              typeSystem.isNullable(type),
-              name,
-              anchor,
-              suffix,
-              shape,
-              '${receiver == null ? '' : '${receiver.displayName}.'}${element.displayName} in ${element.library?.uri}',
-              receiver,
-            ));
-          case (null, final ExecutableElement function) when function is! PropertyAccessorElement:
-            _declareFunction(function, name, typeSystem);
-          case (null, _):
-            problems.add((
-              element,
-              '@ConfigSchema must annotate a class, a constructor, a ConfigReader<T>, a getter or no-argument function'
-                  ' returning one, a function from ConfigCursor to ConfigResult<T>, or a function that builds a value',
-            ));
-        }
-    }
-  }
+  /// Where [element] is declared, as `uri:line:column`; `null` for a library, whose problems name what they're about.
+  static String? _locationOf(Element element) => switch ((element.firstFragment, element.firstFragment.libraryFragment)) {
+    (LibraryFragment(), _) || (_, null) => null,
+    (final fragment, final file?) =>
+        '${file.source.uri}:${file.lineInfo.getLocation(fragment.nameOffset ?? fragment.offset)}',
+  };
 
-  void _declareConstructor(ClassElement owner, ConstructorElement constructor, String? name) {
-    switch (constructor) {
-      case _ when !_isCallable(constructor):
-        problems.add((constructor, '@ConfigSchema on abstract class ${owner.displayName} needs a factory constructor'));
-      case _:
-        schemas.add(Schema(constructor, owner.thisType, name, false));
-    }
-  }
+  /// What `@ConfigSchema(name: name)` on [element] declares. Checks that apply to every kind of declaration are made
+  /// here; each kind's helper checks the rest.
+  static _Declaration _declare(Element element, String? name, TypeSystem typeSystem) => switch (element) {
+    _ when name != null && !_identifier.hasMatch(name) =>
+        _DeclarationFailure(element, "reader name '$name' must be a valid Dart identifier"),
+    final ClassElement element => _declareClass(element, name),
+    final ConstructorElement constructor => _declareConstructor(constructor, name),
+    SetterElement() || InstanceElement() || FormalParameterElement() =>
+        _DeclarationFailure(element, '@ConfigSchema must annotate a class, a constructor, a builder function, or a reader'),
+    FieldElement(isStatic: false, enclosingElement: ExtensionElement())
+        || ExecutableElement(isStatic: false, enclosingElement: ExtensionElement()) =>
+        _DeclarationFailure(element, "@ConfigSchema can't be used on instance members of an extension; make it static"),
+    Element(enclosingElement: ExtensionElement(name: null)) =>
+        _DeclarationFailure(element, "@ConfigSchema can't be used on members of an unnamed extension; name the extension"),
+    _ => switch ((_shapeOf(element), element)) {
+      ((final shape, final type), _) => _declareReader(element, name, shape, type, typeSystem),
+      (null, final ExecutableElement function) when function is! PropertyAccessorElement =>
+          _declareFunction(function, name, typeSystem),
+      (null, _) => _DeclarationFailure(
+        element,
+        '@ConfigSchema must annotate a class, a constructor, a ConfigReader<T>, a no-argument function'
+            ' returning one, a function from ConfigCursor to ConfigResult<T> (each as a variable, getter or'
+            ' function), or a function that builds a value',
+      ),
+    },
+  };
 
-  void _declareFunction(ExecutableElement function, String? name, TypeSystem typeSystem) {
+  /// A class-level `@ConfigSchema`, built with the constructor [_classConstructor] picks.
+  static _Declaration _declareClass(ClassElement element, String? name) => switch (_classConstructor(element)) {
+    _ when element.typeParameters.isNotEmpty => _genericClassFailure(element, element),
+    final constructor? => _SchemaDeclaration(Schema(constructor, element.thisType, name, false)),
+    null => _DeclarationFailure(
+      element,
+      '@ConfigSchema class ${element.displayName} needs a primary, unnamed, or a single constructor'
+          '${_isAbstract(element) ? ' (factories only, since ${element.displayName} is abstract)' : ''};'
+          ' or annotate the specific constructor to use',
+    ),
+  };
+
+  /// `@ConfigSchema` on [constructor], which must belong to a class that isn't generic and must be callable.
+  static _Declaration _declareConstructor(ConstructorElement constructor, String? name) =>
+      switch (constructor.enclosingElement) {
+        ClassElement(typeParameters: [ _, ... ]) && final owner => _genericClassFailure(constructor, owner),
+        final ClassElement owner when !_isCallable(constructor) => _DeclarationFailure(
+          constructor,
+          '@ConfigSchema on abstract class ${owner.displayName} needs a factory constructor',
+        ),
+        final ClassElement owner => _SchemaDeclaration(Schema(constructor, owner.thisType, name, false)),
+        final owner => _DeclarationFailure(
+          constructor,
+          '@ConfigSchema can only use constructors of classes, not of ${owner.displayName}',
+        ),
+      };
+
+  static _DeclarationFailure _genericClassFailure(Element element, ClassElement owner) => _DeclarationFailure(
+    element,
+    "@ConfigSchema can't generate a reader for generic ${owner.displayName}; declare a reader for a specific type instead",
+  );
+
+  /// `@ConfigSchema` on [function], a builder of the class it returns, which must not be generic or asynchronous.
+  static _Declaration _declareFunction(ExecutableElement function, String? name, TypeSystem typeSystem) {
     final returnType = function.returnType;
-    switch (typeSystem.promoteToNonNull(returnType)) {
-      case _ when function.typeParameters.isNotEmpty:
-        problems.add((function, "@ConfigSchema can't generate a reader from generic ${function.displayName}"));
-      case InterfaceType(isDartAsyncFuture: true) || InterfaceType(isDartAsyncFutureOr: true):
-        problems.add((function, '@ConfigSchema builder ${function.displayName} must be synchronous'));
-      case final InterfaceType type:
-        schemas.add(Schema(function, type, name, typeSystem.isNullable(returnType)));
-      case _:
-        problems.add((
-          function,
-          '@ConfigSchema builder ${function.displayName} must return a class type, not ${returnType.getDisplayString()}',
-        ));
-    }
+    return switch (typeSystem.promoteToNonNull(returnType)) {
+      _ when function.typeParameters.isNotEmpty =>
+          _DeclarationFailure(function, "@ConfigSchema can't generate a reader from generic ${function.displayName}"),
+      InterfaceType(isDartAsyncFuture: true) || InterfaceType(isDartAsyncFutureOr: true) =>
+          _DeclarationFailure(function, '@ConfigSchema builder ${function.displayName} must be synchronous'),
+      final InterfaceType type => _SchemaDeclaration(Schema(function, type, name, typeSystem.isNullable(returnType))),
+      _ => _DeclarationFailure(
+        function,
+        '@ConfigSchema builder ${function.displayName} must return a class type, not ${returnType.getDisplayString()}',
+      ),
+    };
+  }
+
+  /// The reader [element] declares, of the [shape] its type has, reading [type].
+  static _Declaration _declareReader(Element element, String? name, ReaderShape shape, DartType type, TypeSystem typeSystem) {
+    final receiver = receiverOf(element);
+    return _ReaderDeclaration(Reader(
+      typeSystem.promoteToNonNull(type),
+      typeSystem.isNullable(type),
+      name,
+      switch (element.enclosingElement) {
+        _ when receiver != null => ThisRef(receiver, element.displayName),
+        final InstanceElement owner => TopLevelRef(topLevelOf(owner), element.displayName),
+        _ => TopLevelRef(topLevelOf(element)),
+      },
+      shape,
+      '${receiver == null ? '' : '${receiver.displayName}.'}${element.displayName} in ${element.library?.uri}',
+    ));
   }
 
   /// Reports unnamed readers of the same type, built-ins included, and generated reader names that are declared more
-  /// than once. A class's instance readers are checked together with the readers that aren't instance members.
+  /// than once. A class's instance readers are checked among themselves, since they shadow the others.
   void _checkUnique(LibraryElement library) {
     final reported = <Reader>{};
 
-    final unnamed = <(DartType, bool), List<Reader>>{
-      for (final reader in builtInReaders(library)) (reader.type, reader.nullable): [ reader ],
-    };
-    for (final reader in readers.where((r) => r.name == null)) {
-      (unnamed[(reader.type, reader.nullable)] ??= []).add(reader);
-    }
-    for (final group in unnamed.values) {
-      final shared = [ for (final reader in group) if (reader.receiver == null) reader ];
-      final owned = <InterfaceElement, List<Reader>>{};
-      for (final reader in group) {
-        if (reader.receiver case final owner?) {
-          (owned[owner] ??= [ ...shared ]).add(reader);
-        }
-      }
-      for (final clashing in [ shared, ...owned.values ]) {
-        if (clashing.length > 1 && !reported.containsAll(clashing)) {
-          problems.add((library, unnamedClash(clashing)));
-          reported.addAll(clashing);
-        }
-      }
+    final unnamed = [ ...builtInReaders(library), ...readers.where((r) => r.name == null) ];
+    for (final (_, clashing) in clashes(unnamed, (reader) => (reader.type, reader.nullable, reader.receiver))) {
+      problems.add((library, unnamedClash(clashing)));
+      reported.addAll(clashing);
     }
 
-    final named = <String, List<Reader>>{};
-    for (final reader in readers) {
-      if (reader.name case final name?) {
-        (named[name] ??= []).add(reader);
-      }
-    }
-    for (final MapEntry(key: name, value: clashing) in named.entries) {
-      if (clashing.length > 1) {
-        problems.add((library, nameClash(name, clashing)));
-        reported.addAll(clashing);
-      }
+    for (final (name, clashing) in clashes(readers, (reader) => reader.name)) {
+      problems.add((library, nameClash(name, clashing)));
+      reported.addAll(clashing);
     }
 
-    final declared = <(InterfaceElement?, String), List<Reader>>{};
-    for (final reader in readers.where((r) => r.suffix.isEmpty)) {
-      (declared[(reader.receiver, reader.anchor)] ??= []).add(reader);
-    }
-    for (final MapEntry(key: (_, name), value: clashing) in declared.entries) {
-      if (clashing.length > 1 && !reported.containsAll(clashing)) {
+    for (final ((_, name), clashing) in clashes(readers, _declaredName)) {
+      if (!reported.containsAll(clashing)) {
         problems.add((
           library,
           '$name is declared by multiple readers: ${clashing.map((r) => r.location).join(', ')}; '
@@ -328,6 +335,14 @@ final class LibraryReaders {
       }
     }
   }
+
+  /// The name [reader] declares, in its class for an instance reader; `null` for a static member, which is declared in
+  /// its owner.
+  static (InterfaceElement?, String)? _declaredName(Reader reader) => switch (reader.ref) {
+    TopLevelRef(:final symbol, member: null) => (null, symbol.name),
+    ThisRef(:final receiver, :final member) => (receiver, member),
+    TopLevelRef() => null,
+  };
 
   static String? _nameOf(DartObject annotation) => annotation.getField('name')?.toStringValue();
 
@@ -354,21 +369,24 @@ final class LibraryReaders {
     return isFactory || !isAbstract;
   }
 
+  /// The shape of the reader [element] declares, from the type of a reference to it: a variable's type, a getter's
+  /// return type, or a function's tear-off type.
   static (ReaderShape, DartType)? _shapeOf(Element element) => switch (element) {
-    PropertyInducingElement(:final type) || GetterElement(returnType: final type) => switch (type) {
-      final InterfaceType type when _configReaderChecker.isExactlyType(type) =>
-          (ReaderShape.value, type.typeArguments.single),
-      _ => null,
-    },
-    final ExecutableElement function => switch ((function.typeParameters, function.formalParameters, function.returnType)) {
-      ([], [], final InterfaceType type) when _configReaderChecker.isExactlyType(type) =>
-          (ReaderShape.call, type.typeArguments.single),
-      ([], [ final cursor ], final InterfaceType type)
-          when cursor.isRequiredPositional && _configCursorChecker.isExactlyType(cursor.type)
-              && _configResultChecker.isExactlyType(type) =>
-          (ReaderShape.cursor, type.typeArguments.single),
-      _ => null,
-    },
+    PropertyInducingElement(:final type) || GetterElement(returnType: final type) => _shapeOfType(type),
+    final ExecutableElement function => _shapeOfType(function.type),
+    _ => null,
+  };
+
+  static (ReaderShape, DartType)? _shapeOfType(DartType type) => switch (type) {
+    _ when type.nullabilitySuffix == NullabilitySuffix.question => null,
+    InterfaceType(typeArguments: [ final read ]) when _configReaderChecker.isExactlyType(type) => (ReaderShape.value, read),
+    FunctionType(typeParameters: [], formalParameters: [], returnType: final InterfaceType returned)
+        when returned.nullabilitySuffix != NullabilitySuffix.question && _configReaderChecker.isExactlyType(returned) =>
+        (ReaderShape.call, returned.typeArguments.single),
+    FunctionType(typeParameters: [], formalParameters: [ final cursor ], returnType: final InterfaceType returned)
+        when cursor.isRequiredPositional && _configCursorChecker.isExactlyType(cursor.type)
+            && returned.nullabilitySuffix != NullabilitySuffix.question && _configResultChecker.isExactlyType(returned) =>
+        (ReaderShape.cursor, returned.typeArguments.single),
     _ => null,
   };
 
@@ -401,6 +419,13 @@ final class LibraryReaders {
   }
 }
 
+/// The groups of [readers] that share a key, for each key more than one of them has; readers whose key is `null` are
+/// left out.
+List<(K, List<Reader>)> clashes<K extends Object>(Iterable<Reader> readers, K? Function(Reader reader) keyOf) => [
+  for (final MapEntry(:key, :value) in readers.groupListsBy(keyOf).entries)
+    if (key != null && value.length > 1) (key, value),
+];
+
 String nameClash(String name, Iterable<Reader> readers) =>
     "reader name '$name' is used by multiple readers: ${readers.map((r) => r.location).join(', ')}";
 
@@ -414,16 +439,23 @@ List<Reader> builtInReaders(LibraryElement library) {
   final types = library.typeProvider;
   final core = types.objectType.element.library;
   return _builtIns[core] ??= [
-    for (final (type, expression) in <(DartType, String)>[
-      (types.stringType, 'ConfigReader.string'),
-      (types.intType, 'ConfigReader.integer'),
-      (types.doubleType, 'ConfigReader.doubleReader'),
-      (types.numType, 'ConfigReader.number'),
-      (types.boolType, 'ConfigReader.boolean'),
-      (core.classes.firstWhere((c) => c.name == 'Uri').thisType, 'ConfigReader.uri'),
-      (types.mapType(types.stringType, types.dynamicType), 'ConfigReader.rawMap'),
-      (types.listType(types.dynamicType), 'ConfigReader.rawList'),
+    for (final (type, member) in <(DartType, String)>[
+      (types.stringType, 'string'),
+      (types.intType, 'integer'),
+      (types.doubleType, 'doubleReader'),
+      (types.numType, 'number'),
+      (types.boolType, 'boolean'),
+      (core.classes.firstWhere((c) => c.name == 'Uri').thisType, 'uri'),
+      (types.mapType(types.stringType, types.dynamicType), 'rawMap'),
+      (types.listType(types.dynamicType), 'rawList'),
     ])
-      Reader(type, false, null, expression, '', ReaderShape.value, '$expression (built in)'),
+      Reader(
+        type,
+        false,
+        null,
+        TopLevelRef(zadaConfig('ConfigReader'), member),
+        ReaderShape.value,
+        'ConfigReader.$member (built in)',
+      ),
   ];
 }

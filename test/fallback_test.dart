@@ -142,4 +142,26 @@ void main() {
     test('a non-list fails', () async =>
         expect(await _readAt(ConfigReader.listOf(integer), 'map', config), _wrongType));
   });
+
+  group('choices', () {
+    final config = { 'known': 'b', 'unknown': 'z', 'number': 1 };
+    final letters = ConfigReader.byName(_Letter.values);
+
+    test('choice maps a key read by its key reader', () async =>
+        expect(await _readAt(ConfigReader.choice(integer, { 1: 'one' }), 'number', config), _ok('one')));
+
+    test('a choice can be null', () async =>
+        expect(await _readAt(ConfigReader.choice<int, String?>(integer, { 1: null }), 'number', config), _ok(null)));
+
+    test('byName reads an enum value by its name', () async =>
+        expect(await _readAt(letters, 'known', config), _ok(_Letter.b)));
+
+    test('an unknown key lists the known ones', () async =>
+        expect(await _readAt(letters, 'unknown', config), _fails<InvalidValueFailure>(contains('expected one of a, b'))));
+
+    test('a key the key reader rejects fails', () async =>
+        expect(await _readAt(letters, 'number', config), _wrongType));
+  });
 }
+
+enum _Letter { a, b }

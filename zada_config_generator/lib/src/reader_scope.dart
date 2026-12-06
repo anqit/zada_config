@@ -6,87 +6,59 @@ import 'package:source_gen/source_gen.dart';
 
 import 'derivation.dart';
 import 'library_readers.dart';
+import 'names.dart';
 
-/// A reader as seen from a library, with the expression that refers to it there.
-final class const VisibleReader(final Reader reader, final String expression);
-
+/// The readers a library can use: the ones its generated code can name.
 final class ReaderScope {
+  final Names names;
   final TypeSystem _typeSystem;
-  final Map<Reader, VisibleReader> _visible = {};
+  final List<Reader> _visible;
 
-  ReaderScope.of(LibraryElement library) : _typeSystem = library.typeSystem {
-    for (final reader in [ ...builtInReaders(library), ...LibraryReaders.of(library).readers ]) {
-      _add(reader, '');
-    }
-    for (final import in library.fragments.expand((f) => f.libraryImports)) {
-      if (import.importedLibrary case final imported?) {
-        final prefix = switch (import.prefix?.name) {
-          final name? => '$name.',
-          null => '',
-        };
-        _search(imported, prefix, [ import.combinators ], {});
-      }
-    }
+  factory of(LibraryElement library) => ReaderScope._(library, Names.of(library));
 
-    final named = <String, List<Reader>>{};
-    for (final reader in _visible.keys) {
-      if (reader.name case final name?) {
-        (named[name] ??= []).add(reader);
-      }
-    }
-    for (final MapEntry(key: name, value: readers) in named.entries) {
-      if (readers.length > 1) {
-        throw InvalidGenerationSource(nameClash(name, readers), element: library);
-      }
+  ReaderScope._(LibraryElement library, this.names)
+      : _typeSystem = library.typeSystem,
+        _visible = [
+          for (final reader in {
+            ...builtInReaders(library),
+            for (final declaring in [ library, ...names.libraries ]) ...LibraryReaders.of(declaring).readers,
+          })
+            if (switch (reader.ref) {
+              TopLevelRef(:final symbol) => names.of(symbol) != null,
+              ThisRef(:final receiver) => receiver.library == library,
+            })
+              reader,
+        ] {
+    if (clashes(_visible, (reader) => reader.name) case [ (final name, final readers), ... ]) {
+      throw InvalidGenerationSource(nameClash(name, readers), element: library);
     }
   }
 
   /// The named readers a schema on [receiver] could use for [target].
   List<Reader> namedFor(Target target, InterfaceElement? receiver) => [
-    for (final reader in _visible.keys)
+    for (final reader in _visible)
       if (reader.name != null && reader.usableOn(receiver) && accepts(_typeSystem, target, reader)) reader,
   ];
 
   /// The reader named [name], if one is in scope.
-  VisibleReader? named(String name) => _visible.values.where((v) => v.reader.name == name).firstOrNull;
+  Reader? named(String name) => _visible.where((r) => r.name == name).firstOrNull;
 
-  /// The unnamed readers a schema on [receiver] could use for [target]; a nullable reader is preferred for a nullable
-  /// target.
-  List<VisibleReader> defaultsFor(Target target, InterfaceElement? receiver) {
-    final matching = [
-      for (final visible in _visible.values)
-        if (visible.reader.name == null && visible.reader.usableOn(receiver) && accepts(_typeSystem, target, visible.reader))
-          visible,
+  /// The unnamed readers a schema on [receiver] could use for [target]. [receiver]'s own instance readers shadow the
+  /// others, and then a nullable reader is preferred for a nullable target.
+  List<Reader> defaultsFor(Target target, InterfaceElement? receiver) {
+    final usable = [
+      for (final reader in _visible)
+        if (reader.name == null && reader.usableOn(receiver) && accepts(_typeSystem, target, reader)) reader,
     ];
+    final matching = switch (usable.where((r) => r.receiver != null).toList()) {
+      [] => usable,
+      final own => own,
+    };
     final preferNullable = target.nullable;
     return [ preferNullable, !preferNullable ]
-        .map((nullable) => matching.where((v) => v.reader.nullable == nullable).toList())
+        .map((nullable) => matching.where((r) => r.nullable == nullable).toList())
         .firstWhere((readers) => readers.isNotEmpty, orElse: () => const []);
   }
-
-  void _search(LibraryElement library, String prefix, List<List<NamespaceCombinator>> filters, Set<LibraryElement> path) {
-    if (path.add(library)) {
-      for (final reader in LibraryReaders.of(library).readers) {
-        if (reader.receiver == null && !reader.anchor.startsWith('_') && filters.every((f) => _allows(f, reader.anchor))) {
-          _add(reader, prefix);
-        }
-      }
-      for (final export in library.fragments.expand((f) => f.libraryExports)) {
-        if (export.exportedLibrary case final exported?) {
-          _search(exported, prefix, [ ...filters, export.combinators ], path);
-        }
-      }
-      path.remove(library);
-    }
-  }
-
-  void _add(Reader reader, String prefix) => _visible.putIfAbsent(reader, () => VisibleReader(reader, reader.expression(prefix)));
-
-  static bool _allows(List<NamespaceCombinator> combinators, String name) => combinators.every((combinator) =>
-      switch (combinator) {
-        ShowElementCombinator(:final shownNames) => shownNames.contains(name),
-        HideElementCombinator(:final hiddenNames) => !hiddenNames.contains(name),
-      });
 }
 
 /// Whether [reader] reads exactly [target]'s type and may produce a value it can hold.

@@ -16,3 +16,11 @@ class Paths(final String root) {
   @ConfigSchema()
   Mount mount(Location at, @ConfigKey.reader('port') int port) => Mount(at, port);
 }
+
+class Shelf<T extends Object>(final ConfigReader<T> items, final List<T> stock) {
+  @ConfigSchema()
+  ConfigReader<T> get item => items;
+
+  @ConfigSchema()
+  Shelf<T> restock(T first, T? spare, List<T> rest) => Shelf(items, [ first, ?spare, ...rest ]);
+}

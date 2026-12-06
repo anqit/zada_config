@@ -3,6 +3,7 @@ import 'package:analyzer/dart/element/type.dart';
 import 'package:analyzer/dart/element/type_system.dart';
 
 import 'library_readers.dart';
+import 'names.dart';
 import 'reader_scope.dart';
 
 /// A [type], promoted to non-null, to find a reader for: whether it's [nullable], whether its reader may produce
@@ -11,12 +12,16 @@ final class const Target(final DartType type, final bool nullable, final bool ac
   String get display => declared.getDisplayString();
 }
 
-Target targetOf(FormalParameterElement parameter, TypeSystem typeSystem) => Target(
-  typeSystem.promoteToNonNull(parameter.type),
-  typeSystem.isNullable(parameter.type),
-  _acceptsNull(parameter, typeSystem),
-  parameter.type,
-);
+/// A schema builder's [parameter]: what its `@ConfigKey` says, the [target] to read, and how it's read.
+final class const Field(
+  final FormalParameterElement parameter,
+  final KeyOptions options,
+  final Target target,
+  final Derivation derivation,
+) {
+  /// How messages refer to this field.
+  String get subject => '${parameter.displayName} (${target.display})';
+}
 
 /// The target for a collection's items, which are [type]s.
 Target itemTarget(DartType type, TypeSystem typeSystem) =>
@@ -25,14 +30,17 @@ Target itemTarget(DartType type, TypeSystem typeSystem) =>
 /// How a value is read: a tree of readers and the rules that combine them, with [Unresolved] leaves where no reader
 /// was found.
 sealed class const Derivation() {
-  /// The expression that reads the value, or `null` when part of the tree is [Unresolved].
-  String? get expression;
+  /// Whether every part of the tree found a reader.
+  bool get resolved => true;
+
+  /// The expression that reads the value, with names written by [allocator]; only for a [resolved] derivation.
+  String expression(Allocator allocator);
 }
 
 /// A reader in scope: declared with `@ConfigSchema`, or built in.
-final class const Declared(final VisibleReader visible) extends Derivation {
+final class const Declared(final Reader reader) extends Derivation {
   @override
-  String get expression => visible.expression;
+  String expression(Allocator allocator) => reader.expression(allocator);
 }
 
 enum CollectionKind(final String wrapper, final String role) {
@@ -43,34 +51,45 @@ enum CollectionKind(final String wrapper, final String role) {
 /// A list's items or a map's values, read by [items] and wrapped by `ConfigReader.listOf` or `ConfigReader.mapOf`.
 final class const Collection(final CollectionKind kind, final Target item, final Derivation items) extends Derivation {
   @override
-  String? get expression => switch (items.expression) {
-    final expression? => 'ConfigReader.${kind.wrapper}($expression${item.nullable ? '.nullable' : ''})',
-    null => null,
-  };
+  bool get resolved => items.resolved;
+
+  @override
+  String expression(Allocator allocator) =>
+      '${allocator.configReader}.${kind.wrapper}(${items.expression(allocator)}${item.nullable ? '.nullable' : ''})';
+}
+
+/// An enum read by the name of one of its values, where [written] is the type it was declared with.
+final class const ByName(final EnumElement element, final DartType written) extends Derivation {
+  @override
+  String expression(Allocator allocator) =>
+      '${allocator.configReader}.byName(${allocator.staticReference(element, written)}.values)';
 }
 
 /// A [schema]'s builder, called with every one of its [fields].
-final class const Build(final Schema schema, final List<(FormalParameterElement, Derivation)> fields) extends Derivation {
+final class const Build(final Schema schema, final List<Field> fields) extends Derivation {
   @override
-  String? get expression => switch (fields.every((field) => field.$2.expression != null)) {
-    true => schema.readerName,
-    false => null,
-  };
+  bool get resolved => fields.every((field) => field.derivation.resolved);
+
+  @override
+  String expression(Allocator allocator) => schema.reader.expression(allocator);
 
   /// The fields whose derivations have an [Unresolved] leaf.
-  List<(FormalParameterElement, Derivation)> get unresolved => [
+  List<Field> get unresolved => [
     for (final field in fields)
-      if (field.$2.expression == null) field,
+      if (!field.derivation.resolved) field,
   ];
 }
 
 /// Where a [Derivation] found no reader.
 sealed class const Unresolved() extends Derivation {
   @override
-  String? get expression => null;
+  bool get resolved => false;
+
+  @override
+  String expression(Allocator allocator) => throw StateError('$runtimeType has no expression');
 }
 /// Several unnamed readers match.
-final class const Ambiguous(final List<VisibleReader> candidates) extends Unresolved;
+final class const Ambiguous(final List<Reader> candidates) extends Unresolved;
 /// `@ConfigKey.reader` names a reader that isn't in scope.
 final class const UnknownName(final String name) extends Unresolved;
 /// `@ConfigKey.reader` names a reader of a different type.
@@ -84,24 +103,36 @@ final class const Missing() extends Unresolved;
 final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) {
   /// How [schema] reads each of its builder's parameters.
   Build schema(Schema schema) => Build(schema, [
-    for (final parameter in schema.builder.formalParameters) (parameter, field(parameter, schema.receiver)),
+    for (final parameter in schema.builder.formalParameters) field(parameter, schema.receiver),
   ]);
 
-  /// The reader for [parameter] of a schema on [receiver]; [receiver] is `null` unless the schema is an instance method.
-  Derivation field(FormalParameterElement parameter, InterfaceElement? receiver) {
-    final target = targetOf(parameter, typeSystem);
-    return switch (readerNameOf(parameter)) {
+  /// [parameter] of a schema on [receiver], and its reader; [receiver] is `null` unless the schema is an instance
+  /// method.
+  Field field(FormalParameterElement parameter, InterfaceElement? receiver) {
+    final options = KeyOptions.of(parameter);
+    final target = Target(
+      typeSystem.promoteToNonNull(parameter.type),
+      typeSystem.isNullable(parameter.type),
+      _acceptsNull(parameter, options),
+      parameter.type,
+    );
+    return Field(parameter, options, target, switch (options.reader) {
       final name? => switch (scope.named(name)) {
         null => UnknownName(name),
-        final visible when !visible.reader.usableOn(receiver) => OtherReceiver(visible.reader),
-        final visible when fits(typeSystem, target, visible.reader) => Declared(visible),
-        final visible => WrongType(visible.reader),
+        final reader when !reader.usableOn(receiver) => OtherReceiver(reader),
+        final reader when fits(typeSystem, target, reader) => Declared(reader),
+        final reader => WrongType(reader),
       },
       null => derive(target, receiver),
-    };
+    });
   }
 
-  /// The default reader for [target]: an unnamed reader, or one derived for a list or a map with string keys.
+  /// Whether [parameter] can hold `null`, or has a default that replaces a `null` read.
+  bool _acceptsNull(FormalParameterElement parameter, KeyOptions options) =>
+      typeSystem.isNullable(parameter.type)
+          || ((options.useDefault?.fallbackOnNull ?? false) && (parameter.hasDefaultValue || options.hasDefaultValue));
+
+  /// The default reader for [target]: an unnamed reader, or one derived for a list, a map with string keys, or an enum.
   Derivation derive(Target target, InterfaceElement? receiver) => switch (scope.defaultsFor(target, receiver)) {
     [ final reader ] => Declared(reader),
     [ _, _, ... ] && final candidates => Ambiguous(candidates),
@@ -111,6 +142,7 @@ final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) 
       InterfaceType(isDartCoreMap: true, typeArguments: [ final key, final value ])
           when key.isDartCoreString && !typeSystem.isNullable(key) =>
           _collection(CollectionKind.map, value, receiver),
+      InterfaceType(element: EnumElement(typeParameters: []) && final element) => ByName(element, target.declared),
       _ => const Missing(),
     },
   };
@@ -120,7 +152,3 @@ final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) 
     return Collection(kind, item, derive(item, receiver));
   }
 }
-
-/// Whether [parameter] can hold `null`, or has a default that replaces a `null` read.
-bool _acceptsNull(FormalParameterElement parameter, TypeSystem typeSystem) =>
-    typeSystem.isNullable(parameter.type) || ((useDefaultOf(parameter)?.fallbackOnNull ?? false) && hasDefault(parameter));
