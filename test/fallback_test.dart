@@ -119,6 +119,7 @@ void main() {
       'withNull': [ 1, null ],
       'map': { 'a': 1, 'b': 2 },
       'bad': [ 1, 'x', 'y' ],
+      'repeated': [ 1, 2, 1, 1 ],
     };
 
     test('listOf reads every item', () async =>
@@ -141,6 +142,21 @@ void main() {
 
     test('a non-list fails', () async =>
         expect(await _readAt(ConfigReader.listOf(integer), 'map', config), _wrongType));
+
+    test('setOf reads distinct items', () async =>
+        expect(await _readAt(ConfigReader.setOf(integer), 'list', config), _ok({ 1, 2 })));
+
+    test('setOf fails every repeated item', () async {
+      final result = await _readAt(ConfigReader.setOf(integer), 'repeated', config);
+
+      expect(result, isA<Failure<Object?>>().having((f) => f.failures, 'failures', [
+        isA<InvalidValueFailure>().having((f) => f.toString(), 'message', allOf(contains('[2]'), contains('repeats an earlier item'))),
+        isA<InvalidValueFailure>().having((f) => f.toString(), 'message', allOf(contains('[3]'), contains('repeats an earlier item'))),
+      ]));
+    });
+
+    test('setOf reports item failures before checking for repeats', () async =>
+        expect(await _readAt(ConfigReader.setOf(integer), 'withNull', config), _wrongType));
   });
 
   group('choices', () {

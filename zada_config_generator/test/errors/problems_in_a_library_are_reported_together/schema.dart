@@ -4,4 +4,4 @@ import 'package:zada_config/zada_config.dart';
 int notAReader = 3;
 
 @ConfigSchema()
-enum Mode { a }
+mixin Mode {}

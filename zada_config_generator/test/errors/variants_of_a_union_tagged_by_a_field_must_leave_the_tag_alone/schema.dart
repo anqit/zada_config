@@ -3,6 +3,7 @@ import 'package:zada_config/zada_config.dart';
 @ConfigSchema(discriminatorKey: 'type')
 sealed class Shape {}
 
+@ConfigSchema(discriminator: 'preset')
 enum Preset implements Shape { dot }
 
 final class Circle(@ConfigKey('type') final String kind) extends Shape;

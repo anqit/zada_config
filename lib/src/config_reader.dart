@@ -125,6 +125,16 @@ final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor)
   /// Reads a list, reading each item with [item].
   static ConfigReader<List<A>> listOf<A>(ConfigReader<A> item) => mapItems((_, cursor) => cursor.read(item));
 
+  /// Reads a list of distinct items, reading each with [item]; an item equal to an earlier one fails.
+  static ConfigReader<Set<A>> setOf<A>(ConfigReader<A> item) =>
+      mapItems((_, cursor) => cursor.read(item).map((value) => (cursor, value))).mapResult((items) {
+        final seen = <A>{};
+        return ConfigResult.sequence<A>([
+          for (final (cursor, value) in items)
+            seen.add(value) ? Success(value) : cursor.invalid('repeats an earlier item'),
+        ]).map((_) => seen);
+      });
+
   /// Reads a map, reading each value with [value].
   static ConfigReader<Map<String, A>> mapOf<A>(ConfigReader<A> value) =>
       mapFields((key, cursor) => cursor.read(value).map((v) => (key, v)));

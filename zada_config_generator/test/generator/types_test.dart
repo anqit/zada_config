@@ -55,6 +55,45 @@ class Uses(final Level level);
       expect(output, code(r"cursor.at('level').read(levelReader)"));
     });
 
+    test('an annotated enum has a reader of its own, used by default', () async {
+      final output = await generated('''
+@ConfigSchema()
+enum Level { low, high }
+
+@ConfigSchema(name: 'strict')
+enum Mode { fast, safe }
+
+@ConfigSchema()
+class Uses(final Level level, final List<Level> levels, @ConfigKey.reader('strict') final Mode mode);
+''');
+
+      expect(output, code(r"final ConfigReader<Level> $LevelReader = ConfigReader.byName<Level>(Level.values,);"));
+      expect(output, code(r"final ConfigReader<Mode> $ModeReader$strict = ConfigReader.byName<Mode>(Mode.values,);"));
+      expect(output, code(r"cursor.at('level').read($LevelReader)"));
+      expect(output, code(r"cursor.at('levels').read(ConfigReader.listOf($LevelReader))"));
+      expect(output, code(r"cursor.at('mode').read($ModeReader$strict)"));
+    });
+
+    test('an enum variant can be annotated with its tag', () async {
+      final output = await generated('''
+@ConfigSchema()
+sealed class Theme {}
+
+@ConfigSchema(discriminator: 'preset')
+enum Preset implements Theme { dark, light }
+''');
+
+      expect(output, code(r"'preset': $PresetReader,"));
+    });
+
+    test('an annotated enum takes no union options unless it is a variant', () async {
+      final error = await errorOf('enum_schemas_take_no_union_options');
+
+      expect(error, contains('2 @ConfigSchema problems'));
+      expect(error, contains('package:a/schema.dart:4:6: @ConfigSchema(discriminatorKey:) only applies to a sealed class'));
+      expect(error, contains('package:a/schema.dart:7:6: @ConfigSchema(discriminator:) only applies to a variant'));
+    });
+
     test('an enum needs an import to be read by name', () async {
       final error = await errorOf('enums_need_an_import_to_be_read_by_name');
 
@@ -87,6 +126,17 @@ class Fleet(
       expect(output, code(r"cursor.at('groups').read(ConfigReader.listOf(ConfigReader.listOf(ConfigReader.string)))"));
       expect(output, code(r"cursor.at('tags').read(ConfigReader.listOf(ConfigReader.string).nullable)"));
       expect(output, code(r"cursor.at('weights').read(ConfigReader.mapOf(ConfigReader.doubleReader).withDefault(const {})"));
+    });
+
+    test('sets are read with setOf, and iterables as lists', () async {
+      final output = await generated('''
+@ConfigSchema()
+class Uses(final Set<String> tags, final Iterable<int> ports, final Map<String, Set<int?>> groups);
+''');
+
+      expect(output, code(r"cursor.at('tags').read(ConfigReader.setOf(ConfigReader.string))"));
+      expect(output, code(r"cursor.at('ports').read(ConfigReader.listOf(ConfigReader.integer))"));
+      expect(output, code(r"cursor.at('groups').read(ConfigReader.mapOf(ConfigReader.setOf(ConfigReader.integer.nullable)),)"));
     });
 
     test('a declared reader for a collection is used over a derived one', () async {

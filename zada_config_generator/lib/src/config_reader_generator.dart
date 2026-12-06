@@ -18,13 +18,13 @@ final class const ConfigReaderGenerator() extends Generator {
     final LibraryReader(:element) = library;
     final readers = LibraryReaders.of(element)..throwProblems();
     return switch (readers) {
-      LibraryReaders(schemas: [], unions: []) => '',
+      LibraryReaders(schemas: [], unions: [], enums: []) => '',
       _ => await _generateAll(readers, Deriver(ReaderScope.of(element), element.typeSystem), buildStep),
     };
   }
 
   /// Every schema's reader: a top-level variable, or a getter in its class's extension for an instance method. Then
-  /// the private readers derived for unions' variants, and the unions' readers.
+  /// the private readers derived for unions' variants, the unions' readers, and the enums' readers.
   ///
   /// Instance members are called through an explicit `this`, since a bare name in an extension finds top-level
   /// declarations before the members of the class it extends.
@@ -51,8 +51,22 @@ final class const ConfigReaderGenerator() extends Generator {
           ].join('\n'),
         },
       for (final union in unions) await _generateUnion(union, readers, deriver, buildStep),
+      for (final schema in readers.enums) _generateEnum(schema, deriver),
     ].join('\n\n');
   }
+
+  /// Writes [schema]'s reader, which reads its enum by name.
+  static String _generateEnum(EnumSchema schema, Deriver deriver) {
+    final element = schema.element;
+    final allocator = Allocator(deriver.scope.names);
+    final read = _enumByName(element).expression(allocator);
+    if (allocator.unnamed.isNotEmpty) {
+      _fail(element, '${element.displayName}: ${needsImport(allocator.unnamed)}');
+    }
+    return 'final ${allocator.configReader}<${element.displayName}> ${schema.readerName} = $read;\n';
+  }
+
+  static ByName _enumByName(EnumElement element) => ByName(element, element.thisType);
 
   /// Checks [tagged] and writes its union's reader, which reads each variant with its derivation; a derived variant's
   /// own reader is checked when it's written.
@@ -102,7 +116,8 @@ final class const ConfigReaderGenerator() extends Generator {
     ].join('\n');
   }
 
-  /// [derivation], or for a reader generated in [library], the derivation of the schema or union it's generated for.
+  /// [derivation], or for a reader generated in [library], the derivation of the schema, union or enum it's generated
+  /// for.
   static Derivation _local(Derivation derivation, Uri library, LibraryReaders readers, Deriver deriver) {
     final symbol = switch (derivation) {
       Declared(reader: Reader(ref: TopLevelRef(:final symbol, member: null))) => symbol,
@@ -111,6 +126,7 @@ final class const ConfigReaderGenerator() extends Generator {
     bool generates(String readerName) => symbol == (library: library, name: readerName);
     return readers.schemas.where((s) => s.receiver == null && generates(s.readerName)).map(deriver.schema).firstOrNull
         ?? readers.unions.where((u) => generates(u.readerName)).map(deriver.union).firstOrNull
+        ?? readers.enums.where((e) => generates(e.readerName)).map((e) => _enumByName(e.element)).firstOrNull
         ?? derivation;
   }
 

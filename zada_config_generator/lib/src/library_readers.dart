@@ -129,6 +129,20 @@ final class const Union(
   );
 }
 
+/// An enum read by the name of one of its values.
+final class const EnumSchema(final EnumElement element, final String? name) {
+  String get readerName => generatedReaderName(element, name);
+
+  Reader get reader => Reader(
+    element.thisType,
+    false,
+    name,
+    TopLevelRef((library: element.library.uri, name: readerName)),
+    ReaderShape.value,
+    '${element.displayName} in ${element.library.uri}',
+  );
+}
+
 /// The constructor a class-level `@ConfigSchema` uses; only factories can be called on an abstract class.
 ConstructorElement? classConstructor(ClassElement element) {
   final callables = [
@@ -208,7 +222,7 @@ bool isConfigKey(DartObject? value) => switch (value?.type) {
   null => false,
 };
 
-/// What one `@ConfigSchema` declares: a schema, a reader, a union, or a failure saying why it declares none of them.
+/// What one `@ConfigSchema` declares: a schema, a reader, a union, an enum, or a failure saying why it declares none of them.
 sealed class const _Declaration();
 
 final class const _SchemaDeclaration(final Schema schema) extends _Declaration;
@@ -216,6 +230,8 @@ final class const _SchemaDeclaration(final Schema schema) extends _Declaration;
 final class const _ReaderDeclaration(final Reader reader) extends _Declaration;
 
 final class const _UnionDeclaration(final Union union) extends _Declaration;
+
+final class const _EnumDeclaration(final EnumSchema schema) extends _Declaration;
 
 final class const _DeclarationFailure(final Element element, final String message) extends _Declaration;
 
@@ -225,6 +241,7 @@ final class LibraryReaders {
 
   final List<Schema> schemas = [];
   final List<Union> unions = [];
+  final List<EnumSchema> enums = [];
   final List<Reader> readers = [];
   final List<(Element, String)> problems = [];
 
@@ -245,6 +262,8 @@ final class LibraryReaders {
               readers.add(reader);
             case _UnionDeclaration(:final union):
               unions.add(union);
+            case _EnumDeclaration(:final schema):
+              enums.add(schema);
             case _DeclarationFailure(:final element, :final message):
               problems.add((element, message));
           }
@@ -253,7 +272,11 @@ final class LibraryReaders {
       }
     }
 
-    readers.insertAll(0, [ for (final schema in schemas) schema.reader, for (final union in unions) union.reader ]);
+    readers.insertAll(0, [
+      for (final schema in schemas) schema.reader,
+      for (final union in unions) union.reader,
+      for (final schema in enums) schema.reader,
+    ]);
     final builders = {
       for (final schema in schemas) schema.builder,
       for (final union in unions)
@@ -307,11 +330,14 @@ final class LibraryReaders {
     _ when options.name != null && !_identifier.hasMatch(options.name!) =>
         _DeclarationFailure(element, "reader name '${options.name}' must be a valid Dart identifier"),
     final ClassElement element => _declareClass(element, options),
+    final EnumElement element => _declareEnum(element, options),
     final ConstructorElement constructor => _declareConstructor(constructor, options),
     _ when options.discriminatorKey != null => _discriminatorKeyFailure(element),
     _ when options.discriminator != null => _discriminatorFailure(element),
-    SetterElement() || InstanceElement() || FormalParameterElement() =>
-        _DeclarationFailure(element, '@ConfigSchema must annotate a class, a constructor, a builder function, or a reader'),
+    SetterElement() || InstanceElement() || FormalParameterElement() => _DeclarationFailure(
+      element,
+      '@ConfigSchema must annotate a class, an enum, a constructor, a builder function, or a reader',
+    ),
     FieldElement(isStatic: false, enclosingElement: ExtensionElement())
         || ExecutableElement(isStatic: false, enclosingElement: ExtensionElement()) =>
         _DeclarationFailure(element, "@ConfigSchema can't be used on instance members of an extension; make it static"),
@@ -323,7 +349,7 @@ final class LibraryReaders {
           _declareFunction(function, options.name, typeSystem),
       (null, _) => _DeclarationFailure(
         element,
-        '@ConfigSchema must annotate a class, a constructor, a ConfigReader<T>, a no-argument function'
+        '@ConfigSchema must annotate a class, an enum, a constructor, a ConfigReader<T>, a no-argument function'
             ' returning one, a function from ConfigCursor to ConfigResult<T> (each as a variable, getter or'
             ' function), or a function that builds a value',
       ),
@@ -339,6 +365,15 @@ final class LibraryReaders {
     _ when options.discriminatorKey != null => _discriminatorKeyFailure(element),
     final constructor? => _SchemaDeclaration(Schema(constructor, element.thisType, options.name, false)),
     null => _DeclarationFailure(element, '@ConfigSchema class ${element.displayName} ${constructorNeeded(element)}'),
+  };
+
+  /// An enum's `@ConfigSchema`: a reader of its values by name. A generic enum can't be read without its type
+  /// arguments.
+  static _Declaration _declareEnum(EnumElement element, _SchemaOptions options) => switch (element) {
+    EnumElement(typeParameters: [ _, ... ]) => _genericClassFailure(element, element),
+    _ when options.discriminatorKey != null => _discriminatorKeyFailure(element),
+    _ when options.discriminator != null && !_isVariant(element) => _discriminatorFailure(element),
+    _ => _EnumDeclaration(EnumSchema(element, options.name)),
   };
 
   /// `@ConfigSchema` on [constructor], which must belong to a class that isn't generic and must be callable.
@@ -359,7 +394,7 @@ final class LibraryReaders {
         ),
       };
 
-  static _DeclarationFailure _genericClassFailure(Element element, ClassElement owner) => _DeclarationFailure(
+  static _DeclarationFailure _genericClassFailure(Element element, InterfaceElement owner) => _DeclarationFailure(
     element,
     "@ConfigSchema can't generate a reader for generic ${owner.displayName}; declare a reader for a specific type instead",
   );
@@ -424,7 +459,7 @@ final class LibraryReaders {
   ].map((type) => type.element);
 
   /// Whether [element] is a variant of a union: a direct subtype of a sealed class with a class-level `@ConfigSchema`.
-  static bool _isVariant(ClassElement element) => _supertypesOf(element).any((supertype) =>
+  static bool _isVariant(InterfaceElement element) => _supertypesOf(element).any((supertype) =>
       supertype is ClassElement && supertype.isSealed && _schemaChecker.hasAnnotationOf(supertype));
 
   /// The tags the `@ConfigSchema`s on [element] and its constructors give it.

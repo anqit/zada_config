@@ -8,7 +8,7 @@ void main() {
     test('@ConfigSchema outside a class', () async {
       final error = await errorOf('configschema_outside_a_class');
 
-      expect(error, contains('@ConfigSchema must annotate a class, a constructor, a builder function, or a reader'));
+      expect(error, contains('@ConfigSchema must annotate a class, an enum, a constructor, a builder function, or a reader'));
     });
 
     test("@ConfigSchema on a constructor that isn't a class's", () async {
@@ -128,10 +128,10 @@ void main() {
       final error = await errorOf('problems_in_a_library_are_reported_together');
 
       expect(error, contains('2 @ConfigSchema problems'));
-      expect(error, contains('package:a/schema.dart:4:5: @ConfigSchema must annotate a class, a constructor, a ConfigReader<T>'));
+      expect(error, contains('package:a/schema.dart:4:5: @ConfigSchema must annotate a class, an enum, a constructor, a ConfigReader<T>'));
       expect(
         error,
-        contains('package:a/schema.dart:7:6: @ConfigSchema must annotate a class, a constructor, a builder function, or a reader'),
+        contains('package:a/schema.dart:7:7: @ConfigSchema must annotate a class, an enum, a constructor, a builder function, or a reader'),
       );
     });
 

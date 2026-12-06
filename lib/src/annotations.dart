@@ -4,6 +4,7 @@ import 'config.dart' show ConfigFallbackBehavior;
 
 @Target({
   TargetKind.classType,
+  TargetKind.enumType,
   TargetKind.constructor,
   TargetKind.field,
   TargetKind.topLevelVariable,
@@ -14,6 +15,7 @@ import 'config.dart' show ConfigFallbackBehavior;
 /// Declares a reader, or a builder to generate one from.
 ///
 /// - [name] makes the reader named: it's used only where `@ConfigKey(reader:)` picks it.
+/// - On an enum, it generates a reader of the enum's values by name.
 /// - On a sealed class, it generates a reader for a union of the class's direct subtypes. Each variant is read by its
 ///   own unnamed reader, or else by one generated as if the variant had `@ConfigSchema()`.
 ///   - [discriminatorKey] tags the union by a field: `{ "type": "Circle", "radius": 1 }`. Without it, the union is

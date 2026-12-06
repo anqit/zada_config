@@ -227,11 +227,26 @@ void main() {
         'items': [ { 'name': 'a' }, { 'name': 'b' } ],
         'counts': { 'a': 1, 'b': 2 },
         'slots': [ 1, null ],
+        'tags': [ 'x', 'y' ],
+        'sizes': [ 3, 3 ],
       });
 
       expect(inventory.items.map((i) => i.name), [ 'a', 'b' ]);
       expect(inventory.counts, { 'a': 1, 'b': 2 });
       expect(inventory.slots, [ 1, null ]);
+      expect(inventory.tags, { 'x', 'y' });
+      expect(inventory.sizes, [ 3, 3 ]);
+    });
+
+    test('report a repeated item in a set', () async {
+      final failures = await _failures($InventoryReader, {
+        'items': [],
+        'counts': <String, dynamic>{},
+        'slots': [],
+        'tags': [ 'x', 'x' ],
+      });
+
+      expect(failures, [ isA<InvalidValueFailure>().having((f) => f.toString(), 'message', contains('repeats an earlier item')) ]);
     });
 
     test('report every failing item', () async {
@@ -265,6 +280,11 @@ void main() {
       final failures = await _failures($AlertReader, { 'level': 'medium' });
 
       expect(failures, [ isA<InvalidValueFailure>().having((f) => f.toString(), 'message', contains('expected one of low, high')) ]);
+    });
+
+    test('an annotated enum is read with its own reader', () async {
+      expect(await _read(ConfigReader((cursor) => cursor.at('channel').read($ChannelReader)), { 'channel': 'sms' }), Channel.sms);
+      expect((await _read($AlertReader, { 'level': 'low', 'channel': 'email' })).channel, Channel.email);
     });
   });
 

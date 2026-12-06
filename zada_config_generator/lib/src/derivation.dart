@@ -45,10 +45,12 @@ final class const Declared(final Reader reader) extends Derivation {
 
 enum CollectionKind(final String wrapper, final String role) {
   list('listOf', 'items'),
+  set('setOf', 'items'),
   map('mapOf', 'values'),
 }
 
-/// A list's items or a map's values, read by [items] and wrapped by `ConfigReader.listOf` or `ConfigReader.mapOf`.
+/// A list's, set's or iterable's items, or a map's values, read by [items] and wrapped by `ConfigReader.listOf`,
+/// `ConfigReader.setOf` or `ConfigReader.mapOf`.
 final class const Collection(final CollectionKind kind, final Target item, final Derivation items) extends Derivation {
   @override
   bool get resolved => items.resolved;
@@ -149,13 +151,17 @@ final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) 
       typeSystem.isNullable(parameter.type)
           || ((options.useDefault?.fallbackOnNull ?? false) && (parameter.hasDefaultValue || options.hasDefaultValue));
 
-  /// The default reader for [target]: an unnamed reader, or one derived for a list, a map with string keys, or an enum.
+  /// The default reader for [target]: an unnamed reader, or one derived for a list, a set, an iterable (read as a
+  /// list), a map with string keys, or an enum.
   Derivation derive(Target target, InterfaceElement? receiver) => switch (scope.defaultsFor(target, receiver)) {
     [ final reader ] => Declared(reader),
     [ _, _, ... ] && final candidates => Ambiguous(candidates),
     _ => switch (target.type) {
-      InterfaceType(isDartCoreList: true, typeArguments: [ final item ]) =>
+      InterfaceType(isDartCoreList: true, typeArguments: [ final item ])
+          || InterfaceType(isDartCoreIterable: true, typeArguments: [ final item ]) =>
           _collection(CollectionKind.list, item, receiver),
+      InterfaceType(isDartCoreSet: true, typeArguments: [ final item ]) =>
+          _collection(CollectionKind.set, item, receiver),
       InterfaceType(isDartCoreMap: true, typeArguments: [ final key, final value ])
           when key.isDartCoreString && !typeSystem.isNullable(key) =>
           _collection(CollectionKind.map, value, receiver),

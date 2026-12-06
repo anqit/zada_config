@@ -1,13 +1,13 @@
 # zada_config_generator
 
 Generates `ConfigReader`s for `@ConfigSchema` builders: constructors, top-level functions, static methods and instance
-methods; and for sealed classes, read as unions of their subtypes.
+methods; for sealed classes, read as unions of their subtypes; and for enums, read by name.
 
 ## Layout
 
 | file | job | main types |
 |---|---|---|
-| `library_readers.dart` | Find what one library declares: its readers, schemas and unions, plus any misused annotations. | `Reader`, `Schema`, `Union`, `LibraryReaders` |
+| `library_readers.dart` | Find what one library declares: its readers, schemas, unions and enums, plus any misused annotations. | `Reader`, `Schema`, `Union`, `EnumSchema`, `LibraryReaders` |
 | `names.dart` | Write top-level names the way a library refers to them, through the imports it already has. | `TopLevel`, `Ref`, `Names`, `Allocator` |
 | `reader_scope.dart` | Work out which readers a library can see. | `ReaderScope` |
 | `derivation.dart` | Work out how each parameter is read, from the readers in scope and the rules that combine them. | `Deriver`, `Derivation`, `Target` |
@@ -22,11 +22,12 @@ on each library. `source_gen:combining_builder` then merges the output into the 
    - a hand-written **reader**: a variable, getter or function that gives a `ConfigReader`;
    - a **schema**: a builder to generate a reader from;
    - a **union**: a sealed class, read as one of its variants;
+   - an **enum**, read by the name of one of its values;
    - a **problem**.
 
    `throwProblems()` stops generation if anything was misused. With more than one problem, each line starts with the
    `uri:line:column` of the element it's about.
-2. If there are no schemas or unions, it outputs nothing.
+2. If there are no schemas, unions or enums, it outputs nothing.
 3. `ReaderScope.of(library)` collects every reader the library can name: built-ins, the library's own readers
    (generated ones included), and readers reached through imports and exports. `Names` decides what can be named.
 4. `Deriver.schema(schema)` derives a reader for every builder parameter, giving a `Build`. `Deriver.union(union)`
@@ -39,6 +40,8 @@ on each library. `source_gen:combining_builder` then merges the output into the 
 
    Readers for instance methods are getters instead, collected into one extension per class (see below).
 6. `_generateUnion(tagged)` runs for each union, and emits its reader (see below).
+7. `_generateEnum(schema)` runs for each enum, and emits
+   `final ConfigReader<E> $EReader = ConfigReader.byName<E>(E.values);`.
 
 For example:
 
@@ -210,9 +213,14 @@ A sealed class `element`, with its `name`, its `discriminatorKey` (`null` when t
 `Variant` is a direct subtype and its `tag`. Its `readerName` and `reader` work like a `Schema`'s, so a union is the
 default reader for its type.
 
+### `EnumSchema`
+
+An enum `element` and its `name`. Its `readerName` and `reader` work like a `Schema`'s, so an annotated enum is read
+by its generated reader rather than by `ByName`, and a `name:` makes it a named reader.
+
 ### `LibraryReaders`
 
-The result of scanning one library: `schemas`, `unions`, `readers` and `problems`. It's cached per `LibraryElement`, so
+The result of scanning one library: `schemas`, `unions`, `enums`, `readers` and `problems`. It's cached per `LibraryElement`, so
 imported libraries are scanned once.
 
 ### `Derivation`
@@ -221,8 +229,8 @@ How a value is read, as a tree of readers and declarations rather than text. `re
 `Unresolved` leaf, and `expression(allocator)` writes a resolved tree as source text.
 
 - `Declared` is a reader in scope, declared with `@ConfigSchema` or built in.
-- `Collection` reads a list's items or a map's values with its own `Derivation`, wrapped in `ConfigReader.listOf` or
-  `ConfigReader.mapOf`.
+- `Collection` reads a list's, set's or iterable's items, or a map's values, with its own `Derivation`, wrapped in
+  `ConfigReader.listOf`, `ConfigReader.setOf` or `ConfigReader.mapOf`.
 - `ByName` reads an enum with `ConfigReader.byName<Enum>(Enum.values)`, with the type the field was declared with, so
   the enum can be written through its typedef. The type argument is explicit because a union's map would otherwise
   infer it from its context.
@@ -247,12 +255,13 @@ How a value is read, as a tree of readers and declarations rather than text. `re
 - `_annotatable` lists every element that could carry an annotation: types, their members, constructors, top-level
   declarations, and all of their parameters.
 - `_declare` returns what one annotated element declares, a `_SchemaDeclaration`, a `_ReaderDeclaration`, a
-  `_UnionDeclaration` or a `_DeclarationFailure`, and the constructor adds it to `schemas`, `readers`, `unions` or
-  `problems`:
+  `_UnionDeclaration`, an `_EnumDeclaration` or a `_DeclarationFailure`, and the constructor adds it to `schemas`,
+  `readers`, `unions`, `enums` or `problems`:
   - classes, constructors, and functions that aren't readers become schemas, through `_declareClass`,
     `_declareConstructor` and `_declareFunction`;
   - sealed classes become unions, through `_declareUnion`. It finds the direct subtypes with `_subtypesOf`, tags each
     with `_discriminatorsOf`, and rejects unreadable variants and repeated or shared tags;
+  - enums become `EnumSchema`s, through `_declareEnum`, which rejects generic enums;
   - `discriminatorKey:` anywhere but a sealed class, and `discriminator:` anywhere but a variant (`_isVariant`) or its
     constructors, are rejected;
   - setters, instance members of extensions, generic classes and their constructors, and generic functions are
@@ -319,8 +328,8 @@ How a value is read, as a tree of readers and declarations rather than text. `re
   - **Without**, it calls `derive`.
 - `derive(target, receiver)` applies the rules in order:
   1. exactly one of `defaultsFor` gives `Declared`, and more than one gives `Ambiguous`;
-  2. a `List<E>` or a `Map<String, E>` gives a `Collection`, deriving `E` the same way and adding `.nullable` for a
-     nullable `E`. This repeats for nested collections, and a declared reader for the collection type always comes
+  2. a `List<E>`, `Iterable<E>`, `Set<E>` or `Map<String, E>` gives a `Collection`, deriving `E` the same way and
+     adding `.nullable` for a nullable `E`. An `Iterable` is read as a list, and a `Set` fails on a repeated item. This repeats for nested collections, and a declared reader for the collection type always comes
      first;
   3. an enum without type parameters gives `ByName`;
   4. anything else is `Missing`.
@@ -340,7 +349,7 @@ How a value is read, as a tree of readers and declarations rather than text. `re
 ### Code output (`ConfigReaderGenerator`)
 
 - `_generateAll` groups the schemas by `receiver`, wrapping each class's readers in its `$OwnerReaders` extension. The
-  variant readers derived for unions come next, once per class, then the unions.
+  variant readers derived for unions come next, once per class, then the unions, then the enums.
 - `_generate` checks one schema's `Build`, then writes its reader. Each check throws on a problem, and each needs the
   ones before it to have passed:
   1. the reader's own parts: `ConfigReader`, and `Success` for a schema without fields;
@@ -355,8 +364,8 @@ How a value is read, as a tree of readers and declarations rather than text. `re
   `ConfigReader.taggedBy(key, {...})`, with each variant's tag and reader:
   1. unresolved variants, explained by `_Diagnosis`; a derived variant's own fields were checked by `_generate`;
   2. for a union tagged by a field, variants that can't be read beside the tag, from `_besideTag`. `_local` looks
-     through a reader generated in this library to the schema or union behind it, so their parameters and tagging can
-     be checked;
+     through a reader generated in this library to the schema, union or enum behind it, so their parameters and
+     tagging can be checked;
   3. names that need an import.
 - `_Diagnosis` walks an unresolved `Derivation` down to its leaf, and turns it into a message with a hint:
   - for `UnknownName`, whether the name exists elsewhere and needs importing;

@@ -9,6 +9,18 @@ sealed class const ConfigSource(final String type, [ final String? label ]) {
 
   ConfigSource get optional => _OptionalSource(this);
 
+  /// Uses [other] when this source fails or contributes nothing; when both fail, reports the failures of both.
+  ConfigSource orElse(ConfigSource other) => _FallbackSource(this, other);
+
+  /// The subtree at the dotted [path]; see [atPath].
+  ConfigSource at(String path) => atPath(const ConfigPath.empty().at(path));
+
+  /// The item at [index] of a list; see [atPath].
+  ConfigSource atIndex(int index) => atPath(const ConfigPath.empty().atIndex(index));
+
+  /// The subtree at [path], read as a source of its own; a missing subtree is missing content, skipped by [optional].
+  ConfigSource atPath(ConfigPath path) => _SubtreeSource(this, path);
+
   // null = this source contributed nothing (e.g. a missing optional layer)
   Future<ConfigResult<Config?>> _load();
 
@@ -91,9 +103,47 @@ class const _OptionalSource(final ConfigSource _source) extends ConfigSource {
   @override
   Future<ConfigResult<Config?>> _load() async =>
       switch (await _source._load()) {
-        Failure(:final failures) when failures.every((cf) => cf is MissingFailure) => const Success<Config?>(null),
+        Failure(:final failures) when failures.every(_isMissing) => const Success<Config?>(null),
         final res => res,
       };
+
+  static bool _isMissing(ConfigFailure failure) => failure is MissingFailure || failure is MissingFieldFailure;
+}
+
+class const _FallbackSource(final ConfigSource _source, final ConfigSource _fallback) extends ConfigSource {
+  this : super('fallback');
+
+  @override
+  String get label => '${_source.label ?? _source.type} or else ${_fallback.label ?? _fallback.type}';
+
+  @override
+  Future<ConfigResult<Config?>> _load() async =>
+      switch (await _source._load()) {
+        Success(result: null) => _fallback._load(),
+        Failure(:final failures) => switch (await _fallback._load()) {
+          Failure(failures: final fallbackFailures) => Failure([ ...failures, ...fallbackFailures ]),
+          final res => res,
+        },
+        final res => res,
+      };
+}
+
+class const _SubtreeSource(final ConfigSource _source, final ConfigPath _path) extends ConfigSource {
+  this : super('subtree');
+
+  @override
+  String get label => '${_source.label ?? _source.type} at $_path';
+
+  /// The subtree at [path] below this one, read from the same source, so failures give the whole path.
+  @override
+  ConfigSource atPath(ConfigPath path) => _SubtreeSource(_source, _path.atPath(path));
+
+  @override
+  Future<ConfigResult<Config?>> _load() async =>
+      (await _source._load()).flatMap((config) => switch (config) {
+        final config? => config.atPath(_path).read(ConfigReader.config),
+        null => const Success(null),
+      });
 }
 
 final class const _JsonConfigSource(final String _json, [ String? label ]) extends JsonTextConfigSource {

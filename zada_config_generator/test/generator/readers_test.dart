@@ -79,7 +79,7 @@ class Uses(final A a, final B b, final C c, final D d, final E e);
 final ConfigReader<int>? maybeReader = null;
 ''');
 
-      expect(result.errors.join('\\n'), contains('@ConfigSchema must annotate a class, a constructor, a ConfigReader<T>'));
+      expect(result.errors.join('\\n'), contains('@ConfigSchema must annotate a class, an enum, a constructor, a ConfigReader<T>'));
     });
 
     test('builder types are written the way the library refers to them', () async {
@@ -264,7 +264,7 @@ class Uses(@ConfigKey.reader('port') final int? port);
     test('an unsupported shape fails even when unused', () async {
       final error = await errorOf('an_unsupported_shape_fails_even_when_unused');
 
-      expect(error, contains('@ConfigSchema must annotate a class, a constructor, a ConfigReader<T>'));
+      expect(error, contains('@ConfigSchema must annotate a class, an enum, a constructor, a ConfigReader<T>'));
     });
 
     test('instance members of extensions are rejected', () async {
