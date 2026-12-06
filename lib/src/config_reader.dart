@@ -139,6 +139,24 @@ final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor)
   /// Reads the name of one of [values].
   static ConfigReader<E> byName<E extends Enum>(List<E> values) => choice(string, values.asNameMap());
 
+  /// Reads a map with exactly one key, which names the variant in [variants] that reads its value.
+  static ConfigReader<A> tagged<A>(Map<String, ConfigReader<A>> variants) =>
+      fieldCursors.mapResultWithCursor((cursor, fields) => switch (fields.entries.toList()) {
+        [ MapEntry(:final key, :final value) ] => switch (variants[key]) {
+          final variant? => value.read(variant),
+          null => cursor.invalid('unknown variant "$key", expected one of ${variants.keys.join(', ')}'),
+        },
+        final entries => cursor.invalid(
+          'expected exactly one of ${variants.keys.join(', ')}, '
+              'found ${entries.isEmpty ? 'none' : entries.map((e) => e.key).join(', ')}',
+        ),
+      });
+
+  /// Reads a map whose [key] names the variant in [variants] that reads the whole map.
+  static ConfigReader<A> taggedBy<A>(String key, Map<String, ConfigReader<A>> variants) =>
+      configMap.mapResultWithCursor((cursor, _) =>
+          cursor.at(key).read(choice(string, variants)).flatMap((variant) => cursor.read(variant)));
+
   static ConfigReader<Never> invalid(String message) =>
       ConfigReader((c) => Failure.of(InvalidValueFailure(c._path, c._node, message)));
 

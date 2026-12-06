@@ -11,6 +11,7 @@ import 'fixtures/presence.dart';
 import 'fixtures/server.dart';
 import 'fixtures/shapes.dart';
 import 'fixtures/service.dart';
+import 'fixtures/unions.dart';
 
 Future<A> _read<A>(ConfigReader<A> reader, Map<String, dynamic> config) => ConfigSource.fromMap(config).readOrThrow(reader);
 
@@ -264,6 +265,40 @@ void main() {
       final failures = await _failures($AlertReader, { 'level': 'medium' });
 
       expect(failures, [ isA<InvalidValueFailure>().having((f) => f.toString(), 'message', contains('expected one of low, high')) ]);
+    });
+  });
+
+  group('unions', () {
+    test('a union tagged by key reads each kind of variant', () async {
+      final canvas = await _read($CanvasReader, {
+        'shapes': [
+          { 'Circle': { 'radius': 2.0 } },
+          { 'square': { 'side': 3.0 } },
+          { 'regular': { 'sides': 5 } },
+          { 'Point': 'unit' },
+          { 'Stroke': { 'type': 'Dashed', 'width': 1.0, 'gap': 0.5 } },
+        ],
+      });
+
+      expect(canvas.shapes, [
+        isA<Circle>().having((c) => c.radius, 'radius', 2.0),
+        isA<Square>().having((s) => s.side, 'side', 3.0),
+        isA<Polygon>().having((p) => p.sides, 'sides', 5),
+        Point.unit,
+        isA<Dashed>().having((d) => d.gap, 'gap', 0.5),
+      ]);
+      expect(canvas.border, isNull);
+    });
+
+    test('a union tagged by a field reads the variant from the same map', () async {
+      final canvas = await _read($CanvasReader, { 'shapes': <Object>[], 'border': { 'type': 'Solid' } });
+
+      expect(canvas.border, isA<Solid>().having((s) => s.width, 'width', 1.0));
+    });
+
+    test('an unknown tag fails', () async {
+      expect(await _failures($ShapeReader, { 'Triangle': <String, Object>{} }), [ isA<InvalidValueFailure>() ]);
+      expect(await _failures($StrokeReader, { 'type': 'Dotted' }), [ isA<InvalidValueFailure>() ]);
     });
   });
 

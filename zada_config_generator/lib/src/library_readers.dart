@@ -65,9 +65,15 @@ InterfaceElement? receiverOf(Element element) => switch (element) {
 };
 
 /// A builder to derive a reader of [type] from: a constructor, a top-level function, a static method or an instance
-/// method.
-final class const Schema(final ExecutableElement builder, final InterfaceType type, final String? name, final bool nullable) {
-  String get readerName => generatedReaderName(type.element, name);
+/// method. A [derived] schema has no `@ConfigSchema` of its own; it reads a union's variant, with a private reader.
+final class const Schema(
+  final ExecutableElement builder,
+  final InterfaceType type,
+  final String? name,
+  final bool nullable, [
+  final bool derived = false,
+]) {
+  String get readerName => derived ? '_\$${type.element.displayName}Reader' : generatedReaderName(type.element, name);
 
   /// The class an instance method builder is called on; its reader is generated in that class's extension.
   InterfaceElement? get receiver => receiverOf(builder);
@@ -98,6 +104,74 @@ final class const Schema(final ExecutableElement builder, final InterfaceType ty
     ExecutableElement(enclosingElement: final InstanceElement owner) => '${owner.displayName}.${builder.displayName}',
     _ => builder.displayName,
   };
+}
+
+/// A subtype of a union's sealed class, and the [tag] that picks it in config.
+final class const Variant(final InterfaceElement element, final String tag);
+
+/// A sealed class read as one of its [variants]: tagged by a key naming the variant, or with [discriminatorKey], by a
+/// field holding its tag.
+final class const Union(
+  final ClassElement element,
+  final String? name,
+  final String? discriminatorKey,
+  final List<Variant> variants,
+) {
+  String get readerName => generatedReaderName(element, name);
+
+  Reader get reader => Reader(
+    element.thisType,
+    false,
+    name,
+    TopLevelRef((library: element.library.uri, name: readerName)),
+    ReaderShape.value,
+    '${element.displayName} in ${element.library.uri}',
+  );
+}
+
+/// The constructor a class-level `@ConfigSchema` uses; only factories can be called on an abstract class.
+ConstructorElement? classConstructor(ClassElement element) {
+  final callables = [
+    for (final constructor in element.constructors)
+      if (_isCallable(constructor)) constructor,
+  ];
+  return callables.where((c) => c.isPrimary).firstOrNull
+      ?? callables.where((c) => c == element.unnamedConstructor).firstOrNull
+      ?? (callables.length == 1 ? callables.single : null);
+}
+
+/// What [element] needs when [classConstructor] finds no constructor.
+String constructorNeeded(ClassElement element) =>
+    'needs a primary, unnamed, or a single constructor'
+    '${_isAbstract(element) ? ' (factories only, since ${element.displayName} is abstract)' : ''};'
+    ' or annotate the specific constructor to use';
+
+bool _isAbstract(ClassElement element) => element.isAbstract || element.isSealed;
+
+bool _isCallable(ConstructorElement constructor) {
+  final isFactory = constructor.isFactory;
+  final isAbstract = switch (constructor.enclosingElement) {
+    ClassElement owner => _isAbstract(owner),
+    _ => true,
+  };
+
+  return isFactory || !isAbstract;
+}
+
+/// What a `@ConfigSchema` says.
+final class const _SchemaOptions(
+  /// The reader's name, from `name:`.
+  final String? name,
+  /// The field that tags a union, from `discriminatorKey:`.
+  final String? discriminatorKey,
+  /// A variant's tag, from `discriminator:`.
+  final String? discriminator,
+) {
+  factory of(DartObject annotation) => _SchemaOptions(
+    annotation.getField('name')?.toStringValue(),
+    annotation.getField('discriminatorKey')?.toStringValue(),
+    annotation.getField('discriminator')?.toStringValue(),
+  );
 }
 
 /// What a parameter's `@ConfigKey` says, or the defaults when it has none.
@@ -134,12 +208,14 @@ bool isConfigKey(DartObject? value) => switch (value?.type) {
   null => false,
 };
 
-/// What one `@ConfigSchema` declares: a schema, a reader, or a failure saying why it declares neither.
+/// What one `@ConfigSchema` declares: a schema, a reader, a union, or a failure saying why it declares none of them.
 sealed class const _Declaration();
 
 final class const _SchemaDeclaration(final Schema schema) extends _Declaration;
 
 final class const _ReaderDeclaration(final Reader reader) extends _Declaration;
+
+final class const _UnionDeclaration(final Union union) extends _Declaration;
 
 final class const _DeclarationFailure(final Element element, final String message) extends _Declaration;
 
@@ -148,6 +224,7 @@ final class LibraryReaders {
   static final _cache = Expando<LibraryReaders>();
 
   final List<Schema> schemas = [];
+  final List<Union> unions = [];
   final List<Reader> readers = [];
   final List<(Element, String)> problems = [];
 
@@ -161,11 +238,13 @@ final class LibraryReaders {
         case []:
           break;
         case [ final annotation ]:
-          switch (_declare(element, _nameOf(annotation), library.typeSystem)) {
+          switch (_declare(element, _SchemaOptions.of(annotation), library.typeSystem)) {
             case _SchemaDeclaration(:final schema):
               schemas.add(schema);
             case _ReaderDeclaration(:final reader):
               readers.add(reader);
+            case _UnionDeclaration(:final union):
+              unions.add(union);
             case _DeclarationFailure(:final element, :final message):
               problems.add((element, message));
           }
@@ -174,8 +253,13 @@ final class LibraryReaders {
       }
     }
 
-    readers.insertAll(0, [ for (final schema in schemas) schema.reader ]);
-    final builders = { for (final schema in schemas) schema.builder };
+    readers.insertAll(0, [ for (final schema in schemas) schema.reader, for (final union in unions) union.reader ]);
+    final builders = {
+      for (final schema in schemas) schema.builder,
+      for (final union in unions)
+        for (final Variant(:element) in union.variants)
+          if (element is ClassElement) ?classConstructor(element),
+    };
     for (final element in elements) {
       if (_keyChecker.hasAnnotationOf(element)
           && !(element is FormalParameterElement && builders.contains(element.enclosingElement))) {
@@ -217,13 +301,15 @@ final class LibraryReaders {
         '${file.source.uri}:${file.lineInfo.getLocation(fragment.nameOffset ?? fragment.offset)}',
   };
 
-  /// What `@ConfigSchema(name: name)` on [element] declares. Checks that apply to every kind of declaration are made
-  /// here; each kind's helper checks the rest.
-  static _Declaration _declare(Element element, String? name, TypeSystem typeSystem) => switch (element) {
-    _ when name != null && !_identifier.hasMatch(name) =>
-        _DeclarationFailure(element, "reader name '$name' must be a valid Dart identifier"),
-    final ClassElement element => _declareClass(element, name),
-    final ConstructorElement constructor => _declareConstructor(constructor, name),
+  /// What a `@ConfigSchema` saying [options] on [element] declares. Checks that apply to every kind of declaration are
+  /// made here; each kind's helper checks the rest.
+  static _Declaration _declare(Element element, _SchemaOptions options, TypeSystem typeSystem) => switch (element) {
+    _ when options.name != null && !_identifier.hasMatch(options.name!) =>
+        _DeclarationFailure(element, "reader name '${options.name}' must be a valid Dart identifier"),
+    final ClassElement element => _declareClass(element, options),
+    final ConstructorElement constructor => _declareConstructor(constructor, options),
+    _ when options.discriminatorKey != null => _discriminatorKeyFailure(element),
+    _ when options.discriminator != null => _discriminatorFailure(element),
     SetterElement() || InstanceElement() || FormalParameterElement() =>
         _DeclarationFailure(element, '@ConfigSchema must annotate a class, a constructor, a builder function, or a reader'),
     FieldElement(isStatic: false, enclosingElement: ExtensionElement())
@@ -232,9 +318,9 @@ final class LibraryReaders {
     Element(enclosingElement: ExtensionElement(name: null)) =>
         _DeclarationFailure(element, "@ConfigSchema can't be used on members of an unnamed extension; name the extension"),
     _ => switch ((_shapeOf(element), element)) {
-      ((final shape, final type), _) => _declareReader(element, name, shape, type, typeSystem),
+      ((final shape, final type), _) => _declareReader(element, options.name, shape, type, typeSystem),
       (null, final ExecutableElement function) when function is! PropertyAccessorElement =>
-          _declareFunction(function, name, typeSystem),
+          _declareFunction(function, options.name, typeSystem),
       (null, _) => _DeclarationFailure(
         element,
         '@ConfigSchema must annotate a class, a constructor, a ConfigReader<T>, a no-argument function'
@@ -244,27 +330,29 @@ final class LibraryReaders {
     },
   };
 
-  /// A class-level `@ConfigSchema`, built with the constructor [_classConstructor] picks.
-  static _Declaration _declareClass(ClassElement element, String? name) => switch (_classConstructor(element)) {
+  /// A class-level `@ConfigSchema`: a union for a sealed class, or else built with the constructor [classConstructor]
+  /// picks.
+  static _Declaration _declareClass(ClassElement element, _SchemaOptions options) => switch (classConstructor(element)) {
     _ when element.typeParameters.isNotEmpty => _genericClassFailure(element, element),
-    final constructor? => _SchemaDeclaration(Schema(constructor, element.thisType, name, false)),
-    null => _DeclarationFailure(
-      element,
-      '@ConfigSchema class ${element.displayName} needs a primary, unnamed, or a single constructor'
-          '${_isAbstract(element) ? ' (factories only, since ${element.displayName} is abstract)' : ''};'
-          ' or annotate the specific constructor to use',
-    ),
+    _ when options.discriminator != null && !_isVariant(element) => _discriminatorFailure(element),
+    _ when element.isSealed => _declareUnion(element, options),
+    _ when options.discriminatorKey != null => _discriminatorKeyFailure(element),
+    final constructor? => _SchemaDeclaration(Schema(constructor, element.thisType, options.name, false)),
+    null => _DeclarationFailure(element, '@ConfigSchema class ${element.displayName} ${constructorNeeded(element)}'),
   };
 
   /// `@ConfigSchema` on [constructor], which must belong to a class that isn't generic and must be callable.
-  static _Declaration _declareConstructor(ConstructorElement constructor, String? name) =>
+  static _Declaration _declareConstructor(ConstructorElement constructor, _SchemaOptions options) =>
       switch (constructor.enclosingElement) {
         ClassElement(typeParameters: [ _, ... ]) && final owner => _genericClassFailure(constructor, owner),
+        _ when options.discriminatorKey != null => _discriminatorKeyFailure(constructor),
+        final ClassElement owner when options.discriminator != null && !_isVariant(owner) =>
+            _discriminatorFailure(constructor),
         final ClassElement owner when !_isCallable(constructor) => _DeclarationFailure(
           constructor,
           '@ConfigSchema on abstract class ${owner.displayName} needs a factory constructor',
         ),
-        final ClassElement owner => _SchemaDeclaration(Schema(constructor, owner.thisType, name, false)),
+        final ClassElement owner => _SchemaDeclaration(Schema(constructor, owner.thisType, options.name, false)),
         final owner => _DeclarationFailure(
           constructor,
           '@ConfigSchema can only use constructors of classes, not of ${owner.displayName}',
@@ -275,6 +363,84 @@ final class LibraryReaders {
     element,
     "@ConfigSchema can't generate a reader for generic ${owner.displayName}; declare a reader for a specific type instead",
   );
+
+  static _DeclarationFailure _discriminatorKeyFailure(Element element) => _DeclarationFailure(
+    element,
+    '@ConfigSchema(discriminatorKey:) only applies to a sealed class, which is read as a union of its subtypes',
+  );
+
+  static _DeclarationFailure _discriminatorFailure(Element element) => _DeclarationFailure(
+    element,
+    '@ConfigSchema(discriminator:) only applies to a variant of a @ConfigSchema sealed class, or one of its constructors',
+  );
+
+  /// A sealed class's `@ConfigSchema`: a union of its direct subtypes, each tagged by its `discriminator:` or else its
+  /// name. Every subtype must be a class or an enum that isn't generic, with one tag of its own.
+  static _Declaration _declareUnion(ClassElement element, _SchemaOptions options) {
+    final subtypes = _subtypesOf(element);
+    final tags = { for (final subtype in subtypes) subtype: _discriminatorsOf(subtype) };
+    final variants = [ for (final MapEntry(:key, :value) in tags.entries) Variant(key, value.firstOrNull ?? key.displayName) ];
+    final unreadable = [
+      for (final subtype in subtypes)
+        if (_unreadable(subtype) case final reason?) '${subtype.displayName} ($reason)',
+    ];
+    final retagged = [
+      for (final MapEntry(:key, :value) in tags.entries)
+        if (value.length > 1) '${key.displayName} (${value.map((tag) => "'$tag'").join(', ')})',
+    ];
+    final shared = [
+      for (final MapEntry(:key, :value) in variants.groupListsBy((variant) => variant.tag).entries)
+        if (value.length > 1) "'$key' (${value.map((variant) => variant.element.displayName).join(', ')})",
+    ];
+    final name = element.displayName;
+    return switch (variants) {
+      [] => _DeclarationFailure(element, '@ConfigSchema sealed class $name has no subtypes to read'),
+      _ when unreadable.isNotEmpty =>
+          _DeclarationFailure(element, "variants of $name can't be read: ${unreadable.join(', ')}"),
+      _ when retagged.isNotEmpty =>
+          _DeclarationFailure(element, 'variants of $name give more than one discriminator: ${retagged.join(', ')}'),
+      _ when shared.isNotEmpty =>
+          _DeclarationFailure(element, 'variants of $name share a tag: ${shared.join(', ')}; give one a discriminator'),
+      _ => _UnionDeclaration(Union(element, options.name, options.discriminatorKey, variants)),
+    };
+  }
+
+  /// The classes, enums, mixins and extension types that directly extend, implement or mix in [element].
+  static List<InterfaceElement> _subtypesOf(ClassElement element) {
+    final library = element.library;
+    return [
+      for (final candidate in <InterfaceElement>[
+        ...library.classes, ...library.enums, ...library.mixins, ...library.extensionTypes,
+      ])
+        if (_supertypesOf(candidate).contains(element)) candidate,
+    ];
+  }
+
+  static Iterable<InterfaceElement> _supertypesOf(InterfaceElement element) => [
+    ?element.supertype,
+    ...element.interfaces,
+    ...element.mixins,
+    if (element is MixinElement) ...element.superclassConstraints,
+  ].map((type) => type.element);
+
+  /// Whether [element] is a variant of a union: a direct subtype of a sealed class with a class-level `@ConfigSchema`.
+  static bool _isVariant(ClassElement element) => _supertypesOf(element).any((supertype) =>
+      supertype is ClassElement && supertype.isSealed && _schemaChecker.hasAnnotationOf(supertype));
+
+  /// The tags the `@ConfigSchema`s on [element] and its constructors give it.
+  static List<String> _discriminatorsOf(InterfaceElement element) => {
+    for (final annotated in <Element>[ element, ...element.constructors ])
+      for (final annotation in _schemaChecker.annotationsOf(annotated))
+        ?_SchemaOptions.of(annotation).discriminator,
+  }.toList();
+
+  /// Why [element] can't be a variant, or `null` when it can.
+  static String? _unreadable(InterfaceElement element) => switch (element) {
+    InterfaceElement(typeParameters: [ _, ... ]) => 'generic',
+    ClassElement() || EnumElement() => null,
+    MixinElement() => 'a mixin',
+    _ => 'an extension type',
+  };
 
   /// `@ConfigSchema` on [function], a builder of the class it returns, which must not be generic or asynchronous.
   static _Declaration _declareFunction(ExecutableElement function, String? name, TypeSystem typeSystem) {
@@ -344,30 +510,6 @@ final class LibraryReaders {
     TopLevelRef() => null,
   };
 
-  static String? _nameOf(DartObject annotation) => annotation.getField('name')?.toStringValue();
-
-  /// The constructor a class-level `@ConfigSchema` uses; only factories can be called on an abstract class.
-  static ConstructorElement? _classConstructor(ClassElement element) {
-    final callables = [
-      for (final constructor in element.constructors)
-        if (_isCallable(constructor)) constructor,
-    ];
-    return callables.where((c) => c.isPrimary).firstOrNull
-        ?? callables.where((c) => c == element.unnamedConstructor).firstOrNull
-        ?? (callables.length == 1 ? callables.single : null);
-  }
-
-  static bool _isAbstract(ClassElement element) => element.isAbstract || element.isSealed;
-
-  static bool _isCallable(ConstructorElement constructor) {
-    final isFactory = constructor.isFactory;
-    final isAbstract = switch (constructor.enclosingElement) {
-      ClassElement owner => _isAbstract(owner),
-      _ => true,
-    };
-
-    return isFactory || !isAbstract;
-  }
 
   /// The shape of the reader [element] declares, from the type of a reference to it: a variable's type, a getter's
   /// return type, or a function's tear-off type.

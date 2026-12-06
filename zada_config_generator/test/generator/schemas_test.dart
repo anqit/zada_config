@@ -229,10 +229,10 @@ class _Server extends Server {
       expect(output, code('Server(\$host)'));
     });
 
-    test('a sealed class uses its factory', () async {
+    test("a sealed class's annotated factory builds it", () async {
       final output = await generated('''
-@ConfigSchema()
 sealed class Shape {
+  @ConfigSchema()
   factory Shape(int sides) => _Polygon(sides);
 }
 

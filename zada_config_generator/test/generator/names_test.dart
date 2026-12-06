@@ -23,7 +23,7 @@ class Idle();
 
       expect(output, code(r'final z.ConfigReader<Server> $ServerReader = z.ConfigReader.configMap.mapResultWithCursor((cursor, _) {'));
       expect(output, code(r"cursor.at('host').read(z.ConfigReader.string)"));
-      expect(output, code(r"cursor.at('modes').read(z.ConfigReader.listOf(z.ConfigReader.byName(Mode.values)).withDefault(const [])"));
+      expect(output, code(r"cursor.at('modes').read(z.ConfigReader.listOf(z.ConfigReader.byName<Mode>(Mode.values)).withDefault(const [])"));
       expect(output, code(
         r"cursor.at('port').read(z.ConfigReader.integer.withDefault(80, fallbackWhen: z.ConfigFallbackBehavior.whenNull",
       ));

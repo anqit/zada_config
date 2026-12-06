@@ -58,11 +58,14 @@ final class const Collection(final CollectionKind kind, final Target item, final
       '${allocator.configReader}.${kind.wrapper}(${items.expression(allocator)}${item.nullable ? '.nullable' : ''})';
 }
 
-/// An enum read by the name of one of its values, where [written] is the type it was declared with.
+/// An enum read by the name of one of its values, where [written] is the type it was declared with. The type argument
+/// is explicit, since a context type, like a union's, would otherwise infer it.
 final class const ByName(final EnumElement element, final DartType written) extends Derivation {
   @override
-  String expression(Allocator allocator) =>
-      '${allocator.configReader}.byName(${allocator.staticReference(element, written)}.values)';
+  String expression(Allocator allocator) {
+    final reference = allocator.staticReference(element, written);
+    return '${allocator.configReader}.byName<$reference>($reference.values)';
+  }
 }
 
 /// A [schema]'s builder, called with every one of its [fields].
@@ -78,6 +81,15 @@ final class const Build(final Schema schema, final List<Field> fields) extends D
     for (final field in fields)
       if (!field.derivation.resolved) field,
   ];
+}
+
+/// A [union], reading each of its variants with its derivation.
+final class const Tagged(final Union union, final List<(Variant, Derivation)> variants) extends Derivation {
+  @override
+  bool get resolved => variants.every((variant) => variant.$2.resolved);
+
+  @override
+  String expression(Allocator allocator) => union.reader.expression(allocator);
 }
 
 /// Where a [Derivation] found no reader.
@@ -98,6 +110,11 @@ final class const WrongType(final Reader reader) extends Unresolved;
 final class const OtherReceiver(final Reader reader) extends Unresolved;
 /// No unnamed reader matches.
 final class const Missing() extends Unresolved;
+/// A union's variant has no unnamed reader, and none can be generated for it, for [reason].
+final class const Unbuildable(final String reason) extends Unresolved;
+
+/// The target for a union's variant, [element].
+Target variantTarget(InterfaceElement element) => Target(element.thisType, false, false, element.thisType);
 
 /// Derives readers from what a library's [scope] can see.
 final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) {
@@ -145,6 +162,24 @@ final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) 
       InterfaceType(element: EnumElement(typeParameters: []) && final element) => ByName(element, target.declared),
       _ => const Missing(),
     },
+  };
+
+  /// How [union] reads each of its variants.
+  Tagged union(Union union) => Tagged(union, [
+    for (final variant in union.variants) (variant, this.variant(variant.element)),
+  ]);
+
+  /// The reader for a union's variant, [element]: its default reader, or else one built with the constructor a
+  /// class-level `@ConfigSchema` would use. A sealed variant is a union of its own, so it must say how it's tagged.
+  Derivation variant(InterfaceElement element) => switch ((derive(variantTarget(element), null), element)) {
+    (Missing(), ClassElement(isSealed: true)) => const Unbuildable(
+      'a sealed variant is a union of its own; annotate it with @ConfigSchema to say how its variants are tagged',
+    ),
+    (Missing(), final ClassElement element) => switch (classConstructor(element)) {
+      final constructor? => schema(Schema(constructor, element.thisType, null, false, true)),
+      null => Unbuildable(constructorNeeded(element)),
+    },
+    (final derivation, _) => derivation,
   };
 
   Collection _collection(CollectionKind kind, DartType type, InterfaceElement? receiver) {

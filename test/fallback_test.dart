@@ -162,6 +162,57 @@ void main() {
     test('a key the key reader rejects fails', () async =>
         expect(await _readAt(letters, 'number', config), _wrongType));
   });
+
+  group('unions', () {
+    final config = {
+      'keyed': { 'number': 1 },
+      'keyedUnknown': { 'letter': 1 },
+      'keyedEmpty': <String, dynamic>{},
+      'keyedSeveral': { 'number': 1, 'text': 'a' },
+      'keyedBadValue': { 'number': 'a' },
+      'fielded': { 'type': 'number', 'value': 1 },
+      'fieldedUnknown': { 'type': 'letter', 'value': 1 },
+      'fieldedMissing': { 'value': 1 },
+      'scalar': 1,
+    };
+    final keyed = ConfigReader.tagged<Object>({ 'number': integer, 'text': ConfigReader.string });
+    final fielded = ConfigReader.taggedBy<Object>('type', {
+      'number': ConfigReader((cursor) => cursor.at('value').asInteger()),
+      'text': ConfigReader((cursor) => cursor.at('value').asString()),
+    });
+
+    test('tagged reads the only value with the variant its key names', () async =>
+        expect(await _readAt(keyed, 'keyed', config), _ok(1)));
+
+    test('tagged fails an unknown key, listing the variants', () async =>
+        expect(await _readAt(keyed, 'keyedUnknown', config),
+            _fails<InvalidValueFailure>(contains('unknown variant "letter", expected one of number, text'))));
+
+    test('tagged fails a map without a key', () async =>
+        expect(await _readAt(keyed, 'keyedEmpty', config), _fails<InvalidValueFailure>(contains('found none'))));
+
+    test('tagged fails a map with several keys', () async =>
+        expect(await _readAt(keyed, 'keyedSeveral', config),
+            _fails<InvalidValueFailure>(contains('expected exactly one of number, text, found number, text'))));
+
+    test("tagged reports the variant's failure", () async =>
+        expect(await _readAt(keyed, 'keyedBadValue', config), _wrongType));
+
+    test('taggedBy reads the whole map with the variant its field names', () async =>
+        expect(await _readAt(fielded, 'fielded', config), _ok(1)));
+
+    test('taggedBy fails an unknown tag, listing the variants', () async =>
+        expect(await _readAt(fielded, 'fieldedUnknown', config),
+            _fails<InvalidValueFailure>(contains('unknown value "letter", expected one of number, text'))));
+
+    test('taggedBy fails a missing tag', () async =>
+        expect(await _readAt(fielded, 'fieldedMissing', config), _missing));
+
+    test('both fail a value that is not a map', () async {
+      expect(await _readAt(keyed, 'scalar', config), _wrongType);
+      expect(await _readAt(fielded, 'scalar', config), _wrongType);
+    });
+  });
 }
 
 enum _Letter { a, b }

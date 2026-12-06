@@ -17,38 +17,114 @@ final class const ConfigReaderGenerator() extends Generator {
   Future<String> generate(LibraryReader library, BuildStep buildStep) async {
     final LibraryReader(:element) = library;
     final readers = LibraryReaders.of(element)..throwProblems();
-    return switch (readers.schemas) {
-      [] => '',
-      final schemas => await _generateAll(
-        schemas,
-        Deriver(ReaderScope.of(element), element.typeSystem),
-        buildStep,
-      ),
+    return switch (readers) {
+      LibraryReaders(schemas: [], unions: []) => '',
+      _ => await _generateAll(readers, Deriver(ReaderScope.of(element), element.typeSystem), buildStep),
     };
   }
 
-  /// Every schema's reader: a top-level variable, or a getter in its class's extension for an instance method.
+  /// Every schema's reader: a top-level variable, or a getter in its class's extension for an instance method. Then
+  /// the private readers derived for unions' variants, and the unions' readers.
   ///
   /// Instance members are called through an explicit `this`, since a bare name in an extension finds top-level
   /// declarations before the members of the class it extends.
-  static Future<String> _generateAll(List<Schema> schemas, Deriver deriver, BuildStep buildStep) async {
-    final byReceiver = <InterfaceElement?, List<Schema>>{};
-    for (final schema in schemas) {
-      (byReceiver[schema.receiver] ??= []).add(schema);
+  static Future<String> _generateAll(LibraryReaders readers, Deriver deriver, BuildStep buildStep) async {
+    final unions = [ for (final union in readers.unions) deriver.union(union) ];
+    final derived = {
+      for (final Tagged(:variants) in unions)
+        for (final (_, derivation) in variants)
+          if (derivation case final Build build) build.schema.type.element: build,
+    };
+    final byReceiver = <InterfaceElement?, List<Build>>{};
+    for (final build in [ for (final schema in readers.schemas) deriver.schema(schema), ...derived.values ]) {
+      (byReceiver[build.schema.receiver] ??= []).add(build);
     }
     return [
       if (byReceiver.keys.any((receiver) => receiver != null)) '// ignore_for_file: unnecessary_this',
-      for (final MapEntry(key: receiver, value: schemas) in byReceiver.entries)
+      for (final MapEntry(key: receiver, value: builds) in byReceiver.entries)
         switch (receiver) {
-          null => [ for (final schema in schemas) await _generate(deriver.schema(schema), deriver, buildStep) ].join('\n\n'),
+          null => [ for (final build in builds) await _generate(build, deriver, buildStep) ].join('\n\n'),
           final owner => [
             '${_extension(owner, deriver.scope.names)} {',
-            for (final schema in schemas) await _generate(deriver.schema(schema), deriver, buildStep),
+            for (final build in builds) await _generate(build, deriver, buildStep),
             '}',
           ].join('\n'),
         },
+      for (final union in unions) await _generateUnion(union, readers, deriver, buildStep),
     ].join('\n\n');
   }
+
+  /// Checks [tagged] and writes its union's reader, which reads each variant with its derivation; a derived variant's
+  /// own reader is checked when it's written.
+  static Future<String> _generateUnion(Tagged tagged, LibraryReaders readers, Deriver deriver, BuildStep buildStep) async {
+    final Tagged(:union, :variants) = tagged;
+    final element = union.element;
+    final label = element.displayName;
+
+    final unresolved = [
+      for (final (variant, derivation) in variants)
+        if (!derivation.resolved && derivation is! Build) (variant, derivation),
+    ];
+    if (unresolved.isNotEmpty) {
+      final diagnosis = _Diagnosis(deriver.scope, await globalReaders(buildStep), element.library.typeSystem, null);
+      _failAll(element, label, 'variant', 'has no reader', 'have no reader', [
+        for (final (variant, derivation) in unresolved)
+          '${variant.element.displayName}: ${diagnosis.reason(variantTarget(variant.element), derivation)}',
+      ]);
+    }
+
+    if (union.discriminatorKey case final key?) {
+      _failAll(element, label, 'variant', "can't be read beside the tag '$key'", "can't be read beside the tag '$key'", [
+        for (final (variant, derivation) in variants)
+          if (_besideTag(_local(derivation, element.library.uri, readers, deriver), key) case final reason?)
+            '${variant.element.displayName}: $reason',
+      ]);
+    }
+
+    final allocator = Allocator(deriver.scope.names);
+    final configReader = allocator.configReader;
+    final cases = [
+      for (final (variant, derivation) in variants) "  '${_escape(variant.tag)}': ${derivation.expression(allocator)},",
+    ];
+    if (allocator.unnamed.isNotEmpty) {
+      _fail(element, '$label: ${needsImport(allocator.unnamed)}');
+    }
+
+    final call = switch (union.discriminatorKey) {
+      null => 'tagged(',
+      final key => "taggedBy('${_escape(key)}', ",
+    };
+    return [
+      'final $configReader<$label> ${union.readerName} = $configReader.$call{',
+      ...cases,
+      '});',
+      '',
+    ].join('\n');
+  }
+
+  /// [derivation], or for a reader generated in [library], the derivation of the schema or union it's generated for.
+  static Derivation _local(Derivation derivation, Uri library, LibraryReaders readers, Deriver deriver) {
+    final symbol = switch (derivation) {
+      Declared(reader: Reader(ref: TopLevelRef(:final symbol, member: null))) => symbol,
+      _ => null,
+    };
+    bool generates(String readerName) => symbol == (library: library, name: readerName);
+    return readers.schemas.where((s) => s.receiver == null && generates(s.readerName)).map(deriver.schema).firstOrNull
+        ?? readers.unions.where((u) => generates(u.readerName)).map(deriver.union).firstOrNull
+        ?? derivation;
+  }
+
+  /// Why a variant read by [derivation] can't read the map that holds its union's tag, [key]; `null` when it can.
+  static String? _besideTag(Derivation derivation, String key) => switch (derivation) {
+    ByName() => 'an enum is read from a name, not from a map',
+    Build(:final fields) => switch (fields.where((field) => field.options.key == key)) {
+      Iterable(isEmpty: true) => null,
+      final clashing => "parameter ${clashing.first.parameter.displayName} reads '$key' too; give it another key",
+    },
+    Tagged(union: Union(discriminatorKey: null)) => 'it is tagged by key, so its map can hold only its tag',
+    Tagged(union: Union(discriminatorKey: final inner)) when inner == key => "its own variants are tagged by '$key' too",
+    _ => null,
+  };
 
   /// The declaration of [owner]'s extension, with [owner]'s type parameters, so its instance readers can mention them:
   /// `extension $BoxReaders<T extends num> on Box<T>`.
@@ -89,25 +165,25 @@ final class const ConfigReaderGenerator() extends Generator {
       _ => '',
     };
     if (head.unnamed.isNotEmpty) {
-      _fail(schema, '${schema.label}: ${needsImport(head.unnamed)}');
+      _fail(schema.builder, '${schema.label}: ${needsImport(head.unnamed)}');
     }
 
     final returned = schema.builder.returnType;
     final typeSource = names.typeSource(returned) ?? _fail(
-      schema,
+      schema.builder,
       '${schema.label}: generated code can\'t name its type ${returned.getDisplayString()}; '
           'import the libraries that declare the types it mentions',
     );
 
     if (build.unresolved case final unresolved when unresolved.isNotEmpty) {
       final diagnosis = _Diagnosis(deriver.scope, await globalReaders(buildStep), typeSystem, schema.receiver);
-      _failAll(schema, 'has no reader', 'have no reader', [
+      _failAll(schema.builder, schema.label, 'parameter', 'has no reader', 'have no reader', [
         for (final field in unresolved) '${field.subject}: ${diagnosis.reason(field.target, field.derivation)}',
       ]);
     }
 
     final fields = [ for (final field in build.fields) _Field(field, await _configDefault(field.parameter, buildStep)) ];
-    _failAll(schema, 'has an invalid default', 'have an invalid default', [
+    _failAll(schema.builder, schema.label, 'parameter', 'has an invalid default', 'have an invalid default', [
       for (final field in fields) ?field.problem(typeSystem),
     ]);
 
@@ -120,7 +196,7 @@ final class const ConfigReaderGenerator() extends Generator {
         unimported.add('${field.subject}: ${needsImport(allocator.unnamed)}');
       }
     }
-    _failAll(schema, 'needs an import', 'need an import', unimported);
+    _failAll(schema.builder, schema.label, 'parameter', 'needs an import', 'need an import', unimported);
 
     final type = '$configReader<$typeSource>';
     final body = '$configReader.configMap.mapResultWithCursor((cursor, _) {';
@@ -136,13 +212,14 @@ final class const ConfigReaderGenerator() extends Generator {
     ].join('\n');
   }
 
-  static Never _fail(Schema schema, String message) => throw InvalidGenerationSource(message, element: schema.builder);
+  static Never _fail(Element element, String message) => throw InvalidGenerationSource(message, element: element);
 
-  /// Fails with [problems] under a header that counts the parameters they're about, saying they [one] or [many].
-  static void _failAll(Schema schema, String one, String many, List<String> problems) {
+  /// Fails with [problems] under a header for [label] that counts the [noun]s they're about, saying they [one] or
+  /// [many].
+  static void _failAll(Element element, String label, String noun, String one, String many, List<String> problems) {
     if (problems.isNotEmpty) {
-      _fail(schema, [
-        '${schema.label}: ${problems.length} ${problems.length == 1 ? 'parameter $one' : 'parameters $many'}',
+      _fail(element, [
+        '$label: ${problems.length} ${problems.length == 1 ? '$noun $one' : '${noun}s $many'}',
         for (final problem in problems) '  $problem',
       ].join('\n'));
     }
@@ -201,7 +278,8 @@ final class const _Diagnosis(
   String reason(Target target, Derivation derivation) {
     final type = target.display;
     return switch (derivation) {
-      Declared() || ByName() || Build() => throw StateError('only unresolved derivations are described'),
+      Declared() || ByName() || Build() || Tagged() => throw StateError('only unresolved derivations are described'),
+      Unbuildable(:final reason) => reason,
       Ambiguous(:final candidates) =>
           'multiple readers in scope: ${candidates.map((c) => c.expression(Allocator(scope.names))).join(', ')}',
       UnknownName(:final name) => switch (global.where((r) => r.name == name)) {
@@ -295,6 +373,7 @@ final class const _Field(final Field field, final Expression? configDefault) {
     true => '${parameter.displayName}: $local',
     false => local,
   };
-
-  static String _escape(String key) => key.replaceAll(r'\', r'\\').replaceAll("'", r"\'").replaceAll(r'$', r'\$');
 }
+
+/// [key] escaped for a single-quoted string literal.
+String _escape(String key) => key.replaceAll(r'\', r'\\').replaceAll("'", r"\'").replaceAll(r'$', r'\$');

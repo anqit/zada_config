@@ -17,10 +17,10 @@ class Uses(final Level level, final m.Mode mode, final List<Level> levels, [ fin
         { 'modes.dart': 'enum Mode { fast, safe }\n' },
       );
 
-      expect(output, code(r"cursor.at('level').read(ConfigReader.byName(Level.values))"));
-      expect(output, code(r"cursor.at('mode').read(ConfigReader.byName(m.Mode.values))"));
-      expect(output, code(r"cursor.at('levels').read(ConfigReader.listOf(ConfigReader.byName(Level.values)))"));
-      expect(output, code(r"cursor.at('fallback').read(ConfigReader.byName(Level.values).optional)"));
+      expect(output, code(r"cursor.at('level').read(ConfigReader.byName<Level>(Level.values))"));
+      expect(output, code(r"cursor.at('mode').read(ConfigReader.byName<m.Mode>(m.Mode.values))"));
+      expect(output, code(r"cursor.at('levels').read(ConfigReader.listOf(ConfigReader.byName<Level>(Level.values)))"));
+      expect(output, code(r"cursor.at('fallback').read(ConfigReader.byName<Level>(Level.values).optional)"));
     });
 
     test('an enum reached through a typedef is read through the typedef', () async {
@@ -37,8 +37,8 @@ class Uses(final Shade mode, final List<Shade> modes);
         },
       );
 
-      expect(output, code(r"cursor.at('mode').read(ConfigReader.byName(Shade.values))"));
-      expect(output, code(r"cursor.at('modes').read(ConfigReader.listOf(ConfigReader.byName(Shade.values)))"));
+      expect(output, code(r"cursor.at('mode').read(ConfigReader.byName<Shade>(Shade.values))"));
+      expect(output, code(r"cursor.at('modes').read(ConfigReader.listOf(ConfigReader.byName<Shade>(Shade.values)))"));
     });
 
     test('a declared reader for an enum is used over reading by name', () async {

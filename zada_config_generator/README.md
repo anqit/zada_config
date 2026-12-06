@@ -1,13 +1,13 @@
 # zada_config_generator
 
 Generates `ConfigReader`s for `@ConfigSchema` builders: constructors, top-level functions, static methods and instance
-methods.
+methods; and for sealed classes, read as unions of their subtypes.
 
 ## Layout
 
 | file | job | main types |
 |---|---|---|
-| `library_readers.dart` | Find what one library declares: its readers and its schemas, plus any misused annotations. | `Reader`, `Schema`, `LibraryReaders` |
+| `library_readers.dart` | Find what one library declares: its readers, schemas and unions, plus any misused annotations. | `Reader`, `Schema`, `Union`, `LibraryReaders` |
 | `names.dart` | Write top-level names the way a library refers to them, through the imports it already has. | `TopLevel`, `Ref`, `Names`, `Allocator` |
 | `reader_scope.dart` | Work out which readers a library can see. | `ReaderScope` |
 | `derivation.dart` | Work out how each parameter is read, from the readers in scope and the rules that combine them. | `Deriver`, `Derivation`, `Target` |
@@ -21,21 +21,24 @@ on each library. `source_gen:combining_builder` then merges the output into the 
 1. `LibraryReaders.of(library)` scans the library's annotated elements and sorts each `@ConfigSchema` into one of:
    - a hand-written **reader**: a variable, getter or function that gives a `ConfigReader`;
    - a **schema**: a builder to generate a reader from;
+   - a **union**: a sealed class, read as one of its variants;
    - a **problem**.
 
    `throwProblems()` stops generation if anything was misused. With more than one problem, each line starts with the
    `uri:line:column` of the element it's about.
-2. If there are no schemas, it outputs nothing.
+2. If there are no schemas or unions, it outputs nothing.
 3. `ReaderScope.of(library)` collects every reader the library can name: built-ins, the library's own readers
    (generated ones included), and readers reached through imports and exports. `Names` decides what can be named.
-4. `Deriver.schema(schema)` derives a reader for every builder parameter, giving a `Build`.
-5. `_generate(build)` runs for each schema:
+4. `Deriver.schema(schema)` derives a reader for every builder parameter, giving a `Build`. `Deriver.union(union)`
+   derives a reader for every variant, giving a `Tagged`.
+5. `_generate(build)` runs for each schema, and for each variant reader derived for a union:
    - if any derivation is unresolved, it reports all the failures together, with hints;
    - if the generated code mentions something the library has no name for, it reports that;
    - otherwise it emits one `final ConfigReader<T> $TReader = ConfigReader.configMap.mapResultWithCursor(...);`, with
      every name written the way the library refers to it, e.g. `z.ConfigReader` when zada_config is imported `as z`.
 
    Readers for instance methods are getters instead, collected into one extension per class (see below).
+6. `_generateUnion(tagged)` runs for each union, and emits its reader (see below).
 
 For example:
 
@@ -103,6 +106,47 @@ and is read with `Paths('/srv').$LocationReader`.
   ConfigReader<Location> get locations => $LocationReader;
   ```
 
+### Unions
+
+`@ConfigSchema` on a sealed class reads it as a union of its direct subtypes, its variants:
+
+```dart
+@ConfigSchema()
+sealed class Shape {}
+
+final class Circle(final double radius) extends Shape;
+
+@ConfigSchema(discriminator: 'square')
+final class Square(final double side) extends Shape;
+```
+
+generates:
+
+```dart
+final ConfigReader<Circle> _$CircleReader = ConfigReader.configMap.mapResultWithCursor((cursor, _) { ... });
+
+final ConfigReader<Shape> $ShapeReader = ConfigReader.tagged({
+  'Circle': _$CircleReader,
+  'square': $SquareReader,
+});
+```
+
+- **Tagging.** By default a union is tagged by key: `{ "Circle": { "radius": 1.0 } }`, read with
+  `ConfigReader.tagged`. With `@ConfigSchema(discriminatorKey: 'type')`, it's tagged by a field of the variant's own
+  map: `{ "type": "Circle", "radius": 1.0 }`, read with `ConfigReader.taggedBy`.
+- **Tags.** A variant's tag is its class name, or the `discriminator:` given in a `@ConfigSchema` on the variant or one
+  of its constructors. Two variants can't share a tag.
+- **Variant readers.** Each variant is read by its unnamed reader in scope, the way a field of its type would be: a
+  hand-written reader, a schema, `ByName` for an enum, or another union for an annotated sealed variant. With none, a
+  private `_$VariantReader` is generated from the constructor a class-level `@ConfigSchema` would use, and `@ConfigKey`
+  works on that constructor's parameters. It's generated once per library, however many unions the variant is in.
+- **Rejected:** a sealed class without subtypes; generic, mixin and extension type variants; an unannotated sealed
+  variant, since it's a union that has to say how it's tagged; and in a union tagged by a field, variants that can't
+  share the map with the tag: enums, unions tagged by key or by the same field, and schemas with a parameter reading the
+  tag's key.
+- `@ConfigSchema` on a factory of a sealed class makes that factory the class's builder, as for any other class; only
+  a class-level annotation makes a union.
+
 ## Models
 
 ### `Reader`
@@ -157,11 +201,19 @@ A builder to generate from: `builder`, the `type` it builds, `nullable` and `nam
 
 - `reader` is the `Reader` that the generated reader will be. It's added to the library's readers, so schemas can use
   each other, both within a library and across imports.
+- A `derived` schema reads a union's variant that has no reader of its own. It has no annotation, and its `readerName`
+  is the private `_$TypeReader`.
+
+### `Union`
+
+A sealed class `element`, with its `name`, its `discriminatorKey` (`null` when tagged by key) and its `variants`. Each
+`Variant` is a direct subtype and its `tag`. Its `readerName` and `reader` work like a `Schema`'s, so a union is the
+default reader for its type.
 
 ### `LibraryReaders`
 
-The result of scanning one library: `schemas`, `readers` and `problems`. It's cached per `LibraryElement`, so imported
-libraries are scanned once.
+The result of scanning one library: `schemas`, `unions`, `readers` and `problems`. It's cached per `LibraryElement`, so
+imported libraries are scanned once.
 
 ### `Derivation`
 
@@ -171,17 +223,20 @@ How a value is read, as a tree of readers and declarations rather than text. `re
 - `Declared` is a reader in scope, declared with `@ConfigSchema` or built in.
 - `Collection` reads a list's items or a map's values with its own `Derivation`, wrapped in `ConfigReader.listOf` or
   `ConfigReader.mapOf`.
-- `ByName` reads an enum with `ConfigReader.byName(Enum.values)`, with the type the field was declared with, so the enum
-  can be written through its typedef.
+- `ByName` reads an enum with `ConfigReader.byName<Enum>(Enum.values)`, with the type the field was declared with, so
+  the enum can be written through its typedef. The type argument is explicit because a union's map would otherwise
+  infer it from its context.
 - `Build` is a schema with a `Field` for each builder parameter. `unresolved` lists the fields that have no reader.
   A `Field` is everything known about one parameter: its `KeyOptions` (what `@ConfigKey` says, parsed once), its
   `Target`, and its `Derivation`.
+- `Tagged` is a union with a `Derivation` for each variant.
 - `Unresolved` leaves say why no reader was found:
   - `Ambiguous` means several unnamed readers match.
   - `UnknownName` means `@ConfigKey.reader('x')` names a reader that isn't in scope.
   - `WrongType` means the named reader reads a different type.
   - `OtherReceiver` means the named reader is an instance reader of a different class.
   - `Missing` means no unnamed reader matches.
+  - `Unbuildable` means a variant has no reader and none can be generated, with the reason.
 
   A name the library can't write isn't a leaf; the `Allocator` reports it while the tree is written.
 
@@ -191,10 +246,15 @@ How a value is read, as a tree of readers and declarations rather than text. `re
 
 - `_annotatable` lists every element that could carry an annotation: types, their members, constructors, top-level
   declarations, and all of their parameters.
-- `_declare` returns what one annotated element declares, a `_SchemaDeclaration`, a `_ReaderDeclaration` or a
-  `_DeclarationFailure`, and the constructor adds it to `schemas`, `readers` or `problems`:
+- `_declare` returns what one annotated element declares, a `_SchemaDeclaration`, a `_ReaderDeclaration`, a
+  `_UnionDeclaration` or a `_DeclarationFailure`, and the constructor adds it to `schemas`, `readers`, `unions` or
+  `problems`:
   - classes, constructors, and functions that aren't readers become schemas, through `_declareClass`,
     `_declareConstructor` and `_declareFunction`;
+  - sealed classes become unions, through `_declareUnion`. It finds the direct subtypes with `_subtypesOf`, tags each
+    with `_discriminatorsOf`, and rejects unreadable variants and repeated or shared tags;
+  - `discriminatorKey:` anywhere but a sealed class, and `discriminator:` anywhere but a variant (`_isVariant`) or its
+    constructors, are rejected;
   - setters, instance members of extensions, generic classes and their constructors, and generic functions are
     rejected;
   - anything else matched by `_shapeOf` becomes a `Reader`, through `_declareReader`, and no match is a failure.
@@ -205,10 +265,10 @@ How a value is read, as a tree of readers and declarations rather than text. `re
   type, or a function's tear-off type. So a variable or getter holding a `ConfigReader<T> Function()` has the `call`
   shape, and one holding a `ConfigResult<T> Function(ConfigCursor)` has the `cursor` shape. Nullable types aren't
   readers.
-- `_classConstructor` picks the constructor for a class-level annotation: primary first, then unnamed, then the only
-  generative constructor.
+- `classConstructor` picks the constructor for a class-level annotation, and for a derived variant reader: primary
+  first, then unnamed, then the only callable constructor.
 - The final checks cover:
-  - `@ConfigKey` placement;
+  - `@ConfigKey` placement, which includes the constructors `classConstructor` picks for unions' variants;
   - reader names, which are unique per library regardless of type;
   - one unnamed reader per type and nullability among the readers that aren't instance members, and separately among
     each class's instance readers, which shadow the others;
@@ -264,6 +324,9 @@ How a value is read, as a tree of readers and declarations rather than text. `re
      first;
   3. an enum without type parameters gives `ByName`;
   4. anything else is `Missing`.
+- `union(union)` gives a `Tagged`, with `variant(element)` for each variant: `derive` without a receiver, and when
+  that's `Missing`, a derived `Build` from `classConstructor`. A sealed variant, or a class with no constructor to use,
+  is `Unbuildable` instead.
 - Derivations work on a `Target`: the type promoted to non-null, whether it's nullable, whether its reader may produce
   `null`, and the declared type for messages. `field` builds one for a parameter and `itemTarget` for a collection's
   items.
@@ -276,7 +339,8 @@ How a value is read, as a tree of readers and declarations rather than text. `re
 
 ### Code output (`ConfigReaderGenerator`)
 
-- `_generateAll` groups the schemas by `receiver`, wrapping each class's readers in its `$OwnerReaders` extension.
+- `_generateAll` groups the schemas by `receiver`, wrapping each class's readers in its `$OwnerReaders` extension. The
+  variant readers derived for unions come next, once per class, then the unions.
 - `_generate` checks one schema's `Build`, then writes its reader. Each check throws on a problem, and each needs the
   ones before it to have passed:
   1. the reader's own parts: `ConfigReader`, and `Success` for a schema without fields;
@@ -287,12 +351,20 @@ How a value is read, as a tree of readers and declarations rather than text. `re
      its field, e.g. `mode (Mode): Mode (package:a/modes.dart) needs an import here`.
 
   `_failAll` reports a check's problems under one header that counts them.
+- `_generateUnion` checks one union's `Tagged`, then writes `ConfigReader.tagged({...})` or
+  `ConfigReader.taggedBy(key, {...})`, with each variant's tag and reader:
+  1. unresolved variants, explained by `_Diagnosis`; a derived variant's own fields were checked by `_generate`;
+  2. for a union tagged by a field, variants that can't be read beside the tag, from `_besideTag`. `_local` looks
+     through a reader generated in this library to the schema or union behind it, so their parameters and tagging can
+     be checked;
+  3. names that need an import.
 - `_Diagnosis` walks an unresolved `Derivation` down to its leaf, and turns it into a message with a hint:
   - for `UnknownName`, whether the name exists elsewhere and needs importing;
   - for `OtherReceiver`, and for `Missing` when only another class's instance reader matches, that the reader is only
     usable on its class;
   - for `Missing`, which named readers could be picked, or that the type needs a `@ConfigSchema`;
-  - for a `Collection`, the item type, followed by the item's own reason.
+  - for a `Collection`, the item type, followed by the item's own reason;
+  - for `Unbuildable`, its reason.
 - `_Field` generates one `Field`, adding its `@ConfigKey(defaultValue:)` expression, which needs the AST:
   - `local` is the `$name` variable;
   - `readExpression` is `cursor.at(key).read(reader + combinator)`. The combinator follows Dart's parameter rules:

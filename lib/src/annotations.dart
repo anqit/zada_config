@@ -11,7 +11,15 @@ import 'config.dart' show ConfigFallbackBehavior;
   TargetKind.function,
   TargetKind.method,
 })
-final class const ConfigSchema({ final String? name }) {}
+/// Declares a reader, or a builder to generate one from.
+///
+/// - [name] makes the reader named: it's used only where `@ConfigKey(reader:)` picks it.
+/// - On a sealed class, it generates a reader for a union of the class's direct subtypes. Each variant is read by its
+///   own unnamed reader, or else by one generated as if the variant had `@ConfigSchema()`.
+///   - [discriminatorKey] tags the union by a field: `{ "type": "Circle", "radius": 1 }`. Without it, the union is
+///     tagged by key: `{ "Circle": { "radius": 1 } }`.
+///   - [discriminator] on a variant, or one of its constructors, replaces its tag, which is otherwise its class name.
+final class const ConfigSchema({ final String? name, final String? discriminatorKey, final String? discriminator }) {}
 
 /// How a parameter is read from config.
 ///
