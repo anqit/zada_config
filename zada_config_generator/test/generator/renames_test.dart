@@ -3,95 +3,38 @@ import 'package:test/test.dart';
 import 'helpers.dart';
 
 void main() {
-  group('renames', () {
-    test('a built-in rule renames parameter keys while generating, but not keys @ConfigName gives', () async {
-      final output = await generated('''
-@ConfigReadable(rename: KeyMapper.kebab)
-class Server(final String hostName, @ConfigName('PORT') final int portNumber);
-''');
+  final inputs = Inputs('renames');
 
+  group('renames', () {
+    inputs.output('a built-in rule renames parameter keys while generating, but not keys @ConfigName gives', (output) {
       expect(output, code(r"cursor.at('host-name').read(ConfigReader.string)"));
       expect(output, code(r"cursor.at('PORT').read(ConfigReader.integer)"));
     });
 
-    test('@ConfigName overrides the rename while @ConfigField still applies', () async {
-      final output = await generated('''
-@ConfigReadable(rename: KeyMapper.snake)
-class Server(
-  final String hostName,
-  @ConfigName('PORT') @ConfigField(defaultValue: 80) final int portNumber,
-  @ConfigField(required: true) final String? regionName,
-);
-''');
-
+    inputs.output('@ConfigName overrides the rename while @ConfigField still applies', (output) {
       expect(output, code(r"cursor.at('host_name').read(ConfigReader.string)"));
       expect(output, code(r"cursor.at('PORT').read(ConfigReader.integer.withDefault(80))"));
       expect(output, code(r"cursor.at('region_name').read(ConfigReader.string.nullable)"));
     });
 
-    test('a custom function is called by the generated code', () async {
-      final output = await generated('''
-String upper(String name) => name.toUpperCase();
-
-abstract final class Names {
-  static String lower(String name) => name.toLowerCase();
-}
-
-@ConfigReadable(rename: KeyMapper.of(upper))
-class Server(final String hostName);
-
-@ConfigReadable(rename: KeyMapper.of(Names.lower))
-Client client(String baseUrl) => Client(baseUrl);
-
-class Client(final String baseUrl);
-''');
-
+    inputs.output('a custom function is called by the generated code', (output) {
       expect(output, code(r"cursor.at(upper('hostName')).read(ConfigReader.string)"));
       expect(output, code(r"cursor.at(Names.lower('baseUrl')).read(ConfigReader.string)"));
     });
 
-    test('a chain applies its built-in steps while generating, up to the first custom one', () async {
-      final output = await generated('''
-String trimmed(String name) => name.substring(1);
-
-@ConfigReadable(rename: KeyMapper.screamingSnake)
-class Loud(final String hostName);
-
-@ConfigReadable(rename: KeyMapper.chain([ KeyMapper.pascal, KeyMapper.upper ]))
-class Joined(final String hostName);
-
-@ConfigReadable(rename: KeyMapper.chain([ KeyMapper.snake, KeyMapper.of(trimmed) ]))
-class Trimmed(final String hostName);
-
-@ConfigReadable(rename: KeyMapper.chain([ KeyMapper.of(trimmed), KeyMapper.chain([ KeyMapper.kebab, KeyMapper.upper ]) ]))
-class Mixed(final String xHostName);
-''');
-
+    inputs.output('a chain applies its built-in steps while generating, up to the first custom one', (output) {
       expect(output, code(r"cursor.at('HOST_NAME')"));
       expect(output, code(r"cursor.at('HOSTNAME')"));
       expect(output, code(r"cursor.at(trimmed('host_name'))"));
       expect(output, code(r"cursor.at(KeyMapper.upper(KeyMapper.kebab(trimmed('xHostName'))))"));
     });
 
-    test("a builder's rule doesn't apply to the builders it reads", () async {
-      final output = await generated('''
-@ConfigReadable()
-class Inner(final int someValue);
-
-@ConfigReadable(rename: KeyMapper.snake)
-class Outer(final Inner innerValue);
-''');
-
+    inputs.output("a builder's rule doesn't apply to the builders it reads", (output) {
       expect(output, code(r"cursor.at('inner_value').read($InnerReader)"));
       expect(output, code(r"cursor.at('someValue').read(ConfigReader.integer)"));
     });
 
-    test('an enum reads renamed values, and values @ConfigName names', () async {
-      final output = await generated('''
-@ConfigReadable(rename: KeyMapper.kebab)
-enum Theme { darkMode, @ConfigName('hc') highContrast }
-''');
-
+    inputs.output('an enum reads renamed values, and values @ConfigName names', (output) {
       expect(output, code(r"""
 final ConfigReader<Theme> $ThemeReader = ConfigReader.choice(ConfigReader.string, {
   'dark-mode': Theme.darkMode,
@@ -100,27 +43,12 @@ final ConfigReader<Theme> $ThemeReader = ConfigReader.choice(ConfigReader.string
 """));
     });
 
-    test('an enum with a rename or a @ConfigName is read by its names, even ones that come out unchanged', () async {
-      final output = await generated('''
-@ConfigReadable(rename: KeyMapper.lower)
-enum Level { low, high }
-
-@ConfigReadable()
-enum Mode { fast, @ConfigName('safe') safe }
-''');
-
+    inputs.output('an enum with a rename or a @ConfigName is read by its names, even ones that come out unchanged', (output) {
       expect(output, code(r"ConfigReader.choice(ConfigReader.string, {'low': Level.low, 'high': Level.high},)"));
       expect(output, code(r"ConfigReader.choice(ConfigReader.string, {'fast': Mode.fast, 'safe': Mode.safe},)"));
     });
 
-    test('an enum renamed by a custom function checks its names when read', () async {
-      final output = await generated('''
-String upper(String name) => name.toUpperCase();
-
-@ConfigReadable(rename: KeyMapper.of(upper))
-enum Level { low, high }
-''');
-
+    inputs.output('an enum renamed by a custom function checks its names when read', (output) {
       expect(output, code(r"""
 ConfigReader.choice(ConfigReader.string, $distinctKeys([
   ('low', upper('low'), Level.low),
@@ -129,17 +57,7 @@ ConfigReader.choice(ConfigReader.string, $distinctKeys([
 """));
     });
 
-    test("a union renames tags from class names, but not tags @ConfigName gives or its variants' keys", () async {
-      final output = await generated('''
-@ConfigReadable(rename: KeyMapper.snake)
-sealed class Shape {}
-
-final class BigCircle(final double outerRadius) extends Shape;
-
-@ConfigName('Square')
-final class Square(final double side) extends Shape;
-''');
-
+    inputs.output("a union renames tags from class names, but not tags @ConfigName gives or its variants' keys", (output) {
       expect(output, code(r"""
 ConfigReader.tagged({
   'big_circle': _$BigCircleReader,
@@ -149,16 +67,7 @@ ConfigReader.tagged({
       expect(output, code(r"cursor.at('outerRadius')"));
     });
 
-    test('a union renamed by a custom function checks its tags when read', () async {
-      final output = await generated('''
-String upper(String name) => name.toUpperCase();
-
-@ConfigReadable(rename: KeyMapper.of(upper), discriminatorKey: 'type')
-sealed class Shape {}
-
-final class Circle(final double radius) extends Shape;
-''');
-
+    inputs.output('a union renamed by a custom function checks its tags when read', (output) {
       expect(output, code(r"""
 ConfigReader.taggedBy('type', $distinctKeys([
   ('Circle', upper('Circle'), _$CircleReader)
@@ -168,9 +77,7 @@ ConfigReader.taggedBy('type', $distinctKeys([
   });
 
   group('rename errors', () {
-    test('renames and enum value names are checked where they are declared', () async {
-      final error = await errorOf('renames_and_enum_value_names_are_checked');
-
+    inputs.error('renames and enum value names are checked where they are declared', (error) {
       expect(error, contains('6 @ConfigReadable problems'));
       expect(error, contains(
         '@ConfigReadable(rename:) only applies to what the generator reads: a builder, an enum or a union',
@@ -185,9 +92,7 @@ ConfigReader.taggedBy('type', $distinctKeys([
       ));
     });
 
-    test('parameters must read different keys', () async {
-      final error = await errorOf('parameters_must_read_different_keys');
-
+    inputs.error('parameters must read different keys', (error) {
       expect(error, contains("Server: 1 key is read by more than one parameter"));
       expect(error, contains("'host_name' (hostName, alias)"));
     });

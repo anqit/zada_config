@@ -470,3 +470,21 @@ How a value is read, as a tree of readers and declarations rather than text. `re
   - several: chain `.zip`, then destructure the nested record in a switch.
 
   Because `zip` collects failures, every field's failure is reported, not just the first.
+
+## Tests
+
+- `test/generator/` checks the generated code and errors without compiling them. Each test's input is a Dart library
+  in `test/inputs/<test file>/`, so the analyzer and the IDE check it like any other code. The test files share
+  `helpers.dart`:
+  - `final inputs = Inputs('unions');` at the top of `main` names the folder.
+  - `inputs.output(name, (output) { ... })` builds the input and passes the generated code, without whitespace, for
+    `code(...)` matchers; `inputs.error(name, (error) { ... })` expects the build to fail and passes its errors;
+    `inputs.build(name, (result) { ... })` passes the whole build result.
+  - A test's input is named after the test, or after `inputName:` when tests share one. Either name becomes a file
+    name with `slug`: snake case, without apostrophes, so a string constant can serve as one test's name and another's
+    `inputName:`.
+  - An input is `<slug>.dart`, or a directory `<slug>/` holding `input.dart` and the libraries it imports. It's built
+    as package `a`, with `input.dart` as `package:a/input.dart`, once per test file however many tests use it.
+  - A missing input fails its test with the paths it looked for, and an input no test uses fails the file.
+- `test/fixtures/` holds libraries that `build_runner` generates readers for, and `generated_readers_test.dart` runs
+  those readers against real config.
