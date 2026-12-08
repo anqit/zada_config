@@ -4,8 +4,8 @@ part 'choices.g.dart';
 
 enum Level { low, high }
 
-@ConfigSchema()
+@ConfigReadable()
 enum Channel { email, sms }
 
-@ConfigSchema()
+@ConfigReadable()
 class Alert(final Level level, [ final List<Level> escalation = const [], final Channel? channel, ]);

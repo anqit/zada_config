@@ -13,10 +13,11 @@ final class const Target(final DartType type, final bool nullable, final bool ac
   String get display => declared.getDisplayString();
 }
 
-/// A schema builder's [parameter]: what its `@ConfigKey` says, the [target] to read, and how it's read.
+/// A builder's [parameter]: what its `@ConfigName` and `@ConfigField` say, the [target] to read, and how it's
+/// read.
 final class const Field(
   final FormalParameterElement parameter,
-  final KeyOptions options,
+  final FieldOptions options,
   final Target target,
   final Derivation derivation,
 ) {
@@ -38,7 +39,7 @@ sealed class const Derivation() {
   String expression(Allocator allocator);
 }
 
-/// A reader in scope: declared with `@ConfigSchema`, or built in.
+/// A reader in scope: declared with `@ConfigReadable`, or built in.
 final class const Declared(final Reader reader) extends Derivation {
   @override
   String expression(Allocator allocator) => reader.expression(allocator);
@@ -71,13 +72,13 @@ final class const ByName(final EnumElement element, final DartType written) exte
   }
 }
 
-/// A [schema]'s builder, called with every one of its [fields].
-final class const Build(final Schema schema, final List<Field> fields) extends Derivation {
+/// A [readable]'s builder, called with every one of its [fields].
+final class const Build(final ReadableBuilder readable, final List<Field> fields) extends Derivation {
   @override
   bool get resolved => fields.every((field) => field.derivation.resolved);
 
   @override
-  String expression(Allocator allocator) => schema.reader.expression(allocator);
+  String expression(Allocator allocator) => readable.reader.expression(allocator);
 
   /// The fields whose derivations have an [Unresolved] leaf.
   List<Field> get unresolved => [
@@ -87,7 +88,7 @@ final class const Build(final Schema schema, final List<Field> fields) extends D
 }
 
 /// A [union], reading each of its variants with its derivation.
-final class const Tagged(final Union union, final List<(Variant, Derivation)> variants) extends Derivation {
+final class const Tagged(final ReadableUnion union, final List<(Variant, Derivation)> variants) extends Derivation {
   @override
   bool get resolved => variants.every((variant) => variant.$2.resolved);
 
@@ -105,11 +106,11 @@ sealed class const Unresolved() extends Derivation {
 }
 /// Several unnamed readers match.
 final class const Ambiguous(final List<Reader> candidates) extends Unresolved;
-/// `@ConfigKey.reader` names a reader that isn't in scope.
+/// `@ConfigField(reader:)` names a reader that isn't in scope.
 final class const UnknownName(final String name) extends Unresolved;
-/// `@ConfigKey.reader` names a reader of a different type.
+/// `@ConfigField(reader:)` names a reader of a different type.
 final class const WrongType(final Reader reader) extends Unresolved;
-/// `@ConfigKey.reader` names an instance reader of a different class.
+/// `@ConfigField(reader:)` names an instance reader of a different class.
 final class const OtherReceiver(final Reader reader) extends Unresolved;
 /// No unnamed reader matches.
 final class const Missing() extends Unresolved;
@@ -121,15 +122,15 @@ Target variantTarget(InterfaceElement element) => Target(element.thisType, false
 
 /// Derives readers from what a library's [scope] can see.
 final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) {
-  /// How [schema] reads each of its builder's parameters.
-  Build schema(Schema schema) => Build(schema, [
-    for (final parameter in schema.builder.formalParameters) field(parameter, schema.receiver, schema.rename),
+  /// How [readable] reads each of its builder's parameters.
+  Build builder(ReadableBuilder readable) => Build(readable, [
+    for (final parameter in readable.builder.formalParameters) field(parameter, readable.receiver, readable.rename),
   ]);
 
-  /// [parameter] of a schema on [receiver] that renames default keys with [rename], and its reader; [receiver] is
-  /// `null` unless the schema is an instance method.
+  /// [parameter] of a builder on [receiver] that renames default keys with [rename], and its reader; [receiver] is
+  /// `null` unless the builder is an instance method.
   Field field(FormalParameterElement parameter, InterfaceElement? receiver, Rename? rename) {
-    final options = KeyOptions.of(parameter, rename);
+    final options = FieldOptions.of(parameter, rename);
     final target = Target(
       typeSystem.promoteToNonNull(parameter.type),
       typeSystem.isNullable(parameter.type),
@@ -148,7 +149,7 @@ final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) 
   }
 
   /// Whether [parameter] can hold `null`, or has a default that replaces a `null` read.
-  bool _acceptsNull(FormalParameterElement parameter, KeyOptions options) =>
+  bool _acceptsNull(FormalParameterElement parameter, FieldOptions options) =>
       typeSystem.isNullable(parameter.type)
           || ((options.useDefault?.fallbackOnNull ?? false) && (parameter.hasDefaultValue || options.hasDefaultValue));
 
@@ -172,18 +173,18 @@ final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) 
   };
 
   /// How [union] reads each of its variants.
-  Tagged union(Union union) => Tagged(union, [
+  Tagged union(ReadableUnion union) => Tagged(union, [
     for (final variant in union.variants) (variant, this.variant(variant.element)),
   ]);
 
   /// The reader for a union's variant, [element]: its default reader, or else one built with the constructor a
-  /// class-level `@ConfigSchema` would use. A sealed variant is a union of its own, so it must say how it's tagged.
+  /// class-level `@ConfigReadable` would use. A sealed variant is a union of its own, so it must say how it's tagged.
   Derivation variant(InterfaceElement element) => switch ((derive(variantTarget(element), null), element)) {
     (Missing(), ClassElement(isSealed: true)) => const Unbuildable(
-      'a sealed variant is a union of its own; annotate it with @ConfigSchema to say how its variants are tagged',
+      'a sealed variant is a union of its own; annotate it with @ConfigReadable to say how its variants are tagged',
     ),
     (Missing(), final ClassElement element) => switch (classConstructor(element)) {
-      final constructor? => schema(Schema(constructor, element.thisType, null, false, synthetic: true)),
+      final constructor? => builder(ReadableBuilder(constructor, element.thisType, null, false, synthetic: true)),
       null => Unbuildable(constructorNeeded(element)),
     },
     (final derivation, _) => derivation,

@@ -1,4 +1,4 @@
-/// A rule for `@ConfigSchema(rename:)` that rewrites a Dart name: one of the built-in cases, any top-level or static
+/// A rule for `@ConfigReadable(rename:)` that rewrites a Dart name: one of the built-in cases, any top-level or static
 /// function with [KeyMapper.of], or several rules in turn with [KeyMapper.chain]. A mapper can be called like a
 /// function.
 ///
@@ -7,25 +7,36 @@
 /// client, id; `httpURL` is http, url; `URLParser` is url, parser.
 sealed class const KeyMapper() {
   /// `serverClientId`
-  static const KeyMapper camel = KeyMapper.of(_camel);
+  static const KeyMapper camel = _BuiltIn('camel', _camel);
 
   /// `ServerClientId`
-  static const KeyMapper pascal = KeyMapper.of(_pascal);
+  static const KeyMapper pascal = _BuiltIn('pascal', _pascal);
 
   /// `server_client_id`
-  static const KeyMapper snake = KeyMapper.of(_snake);
+  static const KeyMapper snake = _BuiltIn('snake', _snake);
 
   /// `server-client-id`
-  static const KeyMapper kebab = KeyMapper.of(_kebab);
+  static const KeyMapper kebab = _BuiltIn('kebab', _kebab);
 
   /// `SERVER_CLIENT_ID`
   static const KeyMapper screamingSnake = KeyMapper.chain([ snake, upper ]);
 
   /// The whole name in uppercase, without splitting it.
-  static const KeyMapper upper = KeyMapper.of(_upper);
+  static const KeyMapper upper = _BuiltIn('upper', _upper);
 
   /// The whole name in lowercase, without splitting it.
-  static const KeyMapper lower = KeyMapper.of(_lower);
+  static const KeyMapper lower = _BuiltIn('lower', _lower);
+
+  /// The built-in mappers that aren't chains, by the name of their constant; the generator uses it to apply them while
+  /// generating.
+  static const Map<String, KeyMapper> builtIns = {
+    'camel': camel,
+    'pascal': pascal,
+    'snake': snake,
+    'kebab': kebab,
+    'upper': upper,
+    'lower': lower,
+  };
 
   /// The mapper [rule] gives.
   const factory KeyMapper.of(String Function(String) rule) = _Rule;
@@ -41,6 +52,12 @@ sealed class const KeyMapper() {
 }
 
 final class const _Rule(final String Function(String) rule) extends KeyMapper {
+  @override
+  String call(String name) => rule(name);
+}
+
+/// A built-in mapper, held by [KeyMapper]'s constant named [constant].
+final class const _BuiltIn(final String constant, final String Function(String) rule) extends KeyMapper {
   @override
   String call(String name) => rule(name);
 }

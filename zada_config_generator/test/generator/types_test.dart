@@ -11,7 +11,7 @@ import 'modes.dart' as m;
 
 enum Level { low, high }
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(final Level level, final m.Mode mode, final List<Level> levels, [ final Level? fallback, ]);
 ''',
         { 'modes.dart': 'enum Mode { fast, safe }\n' },
@@ -28,7 +28,7 @@ class Uses(final Level level, final m.Mode mode, final List<Level> levels, [ fin
         '''
 import 'shades.dart';
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(final Shade mode, final List<Shade> modes);
 ''',
         {
@@ -45,10 +45,10 @@ class Uses(final Shade mode, final List<Shade> modes);
       final output = await generated('''
 enum Level { low, high }
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Level> levelReader = ConfigReader.integer.map((i) => Level.values[i]);
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(final Level level);
 ''');
 
@@ -57,14 +57,14 @@ class Uses(final Level level);
 
     test('an annotated enum has a reader of its own, used by default', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 enum Level { low, high }
 
-@ConfigSchema(name: 'strict')
+@ConfigReadable(name: 'strict')
 enum Mode { fast, safe }
 
-@ConfigSchema()
-class Uses(final Level level, final List<Level> levels, @ConfigKey.reader('strict') final Mode mode);
+@ConfigReadable()
+class Uses(final Level level, final List<Level> levels, @ConfigField(reader: 'strict') final Mode mode);
 ''');
 
       expect(output, code(r"final ConfigReader<Level> $LevelReader = ConfigReader.byName<Level>(Level.values,);"));
@@ -74,24 +74,29 @@ class Uses(final Level level, final List<Level> levels, @ConfigKey.reader('stric
       expect(output, code(r"cursor.at('mode').read($ModeReader$strict)"));
     });
 
-    test('an enum variant can be annotated with its tag', () async {
+    test('an enum variant can be tagged with @ConfigName, with or without a reader of its own', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 sealed class Theme {}
 
-@ConfigSchema(discriminator: 'preset')
+@ConfigName('preset')
 enum Preset implements Theme { dark, light }
+
+@ConfigReadable()
+@ConfigName('mode')
+enum Mode implements Theme { fast, safe }
 ''');
 
-      expect(output, code(r"'preset': $PresetReader,"));
+      expect(output, code(r"'preset': ConfigReader.byName<Preset>(Preset.values),"));
+      expect(output, code(r"'mode': $ModeReader,"));
     });
 
-    test('an annotated enum takes no union options unless it is a variant', () async {
-      final error = await errorOf('enum_schemas_take_no_union_options');
+    test('an annotated enum takes no discriminatorKey, and a @ConfigName only when it is a variant', () async {
+      final error = await errorOf('readable_enums_take_no_union_options');
 
-      expect(error, contains('2 @ConfigSchema problems'));
-      expect(error, contains('package:a/schema.dart:4:6: @ConfigSchema(discriminatorKey:) only applies to a sealed class'));
-      expect(error, contains('package:a/schema.dart:7:6: @ConfigSchema(discriminator:) only applies to a variant'));
+      expect(error, contains('2 @ConfigReadable problems'));
+      expect(error, contains('package:a/input.dart:4:6: @ConfigReadable(discriminatorKey:) only applies to a sealed class'));
+      expect(error, contains('package:a/input.dart:8:6: @ConfigName must annotate a parameter'));
     });
 
     test('an enum needs an import to be read by name', () async {
@@ -106,10 +111,10 @@ enum Preset implements Theme { dark, light }
   group('collections', () {
     test('lists and maps with string keys are read with their items\' readers', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 class Server(final String host);
 
-@ConfigSchema()
+@ConfigReadable()
 class Fleet(
   final List<Server> servers,
   final Map<String, Server> byName,
@@ -130,7 +135,7 @@ class Fleet(
 
     test('sets are read with setOf, and iterables as lists', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 class Uses(final Set<String> tags, final Iterable<int> ports, final Map<String, Set<int?>> groups);
 ''');
 
@@ -141,10 +146,10 @@ class Uses(final Set<String> tags, final Iterable<int> ports, final Map<String, 
 
     test('a declared reader for a collection is used over a derived one', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<List<int>> csv = ConfigReader.string.map((s) => s.split(',').map(int.parse).toList());
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(final List<int> ports);
 ''');
 
@@ -156,14 +161,14 @@ class Uses(final List<int> ports);
 
       expect(error, contains(
         'list (List<Unknown>): no reader for its items (Unknown): '
-        'annotate the type or a ConfigReader<Unknown> with @ConfigSchema',
+        'annotate the type or a ConfigReader<Unknown> with @ConfigReadable',
       ));
       expect(error, contains(
         'nested (Map<String, List<Unknown>>): no reader for its values (List<Unknown>): '
-        'no reader for its items (Unknown): annotate the type or a ConfigReader<Unknown> with @ConfigSchema',
+        'no reader for its items (Unknown): annotate the type or a ConfigReader<Unknown> with @ConfigReadable',
       ));
       expect(error, contains(
-        'keyed (Map<int, String>): annotate the type or a ConfigReader<Map<int, String>> with @ConfigSchema',
+        'keyed (Map<int, String>): annotate the type or a ConfigReader<Map<int, String>> with @ConfigReadable',
       ));
     });
   });

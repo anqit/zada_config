@@ -7,12 +7,12 @@ class Kelvin(final int value);
 
 typedef CursorRead<T> = ConfigResult<T> Function(ConfigCursor cursor);
 
-@ConfigSchema()
+@ConfigReadable()
 ConfigReader<Celsius> Function() get celsius => () => ConfigReader.integer.map(Celsius.new);
 
-@ConfigSchema()
+@ConfigReadable()
 // ignore: prefer_function_declarations_over_variables
 final CursorRead<Kelvin> kelvin = (cursor) => cursor.asInteger().map(Kelvin.new);
 
-@ConfigSchema()
+@ConfigReadable()
 class Climate(final Celsius indoor, final Kelvin outdoor);

@@ -1,5 +1,0 @@
-import 'package:zada_config/zada_config.dart';
-import 'seconds.dart';
-
-@ConfigSchema()
-class Uses(final Seconds timeout, final Object other);

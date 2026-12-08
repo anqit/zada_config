@@ -1,5 +1,5 @@
 import 'package:zada_config/zada_config.dart';
-import 'schema.dart';
+import 'input.dart';
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Seconds> two = ConfigReader.integer.map(Seconds.new);

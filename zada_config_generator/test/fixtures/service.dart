@@ -6,13 +6,13 @@ import 'server.dart';
 
 part 'service.g.dart';
 
-@ConfigSchema()
+@ConfigReadable()
 class Service(
   final Server server,
   final Flags flags,
   final Endpoint api,
   final d.Seconds timeout,
-  @ConfigKey('retry-delay', reader: 'minutes') final d.Seconds retryDelay,
+  @ConfigName('retry-delay') @ConfigField(reader: 'minutes') final d.Seconds retryDelay,
   final d.Millis? jitter,
-  [ @ConfigKey.reader('url') final Endpoint? auth, @ConfigKey.reader('port') final int? metricsPort, ]
+  [ @ConfigField(reader: 'url') final Endpoint? auth, @ConfigField(reader: 'port') final int? metricsPort, ]
 );

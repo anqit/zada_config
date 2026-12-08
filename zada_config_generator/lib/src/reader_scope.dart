@@ -34,7 +34,7 @@ final class ReaderScope {
     }
   }
 
-  /// The named readers a schema on [receiver] could use for [target].
+  /// The named readers a builder on [receiver] could use for [target].
   List<Reader> namedFor(Target target, InterfaceElement? receiver) => [
     for (final reader in _visible)
       if (reader.name != null && reader.usableOn(receiver) && accepts(_typeSystem, target, reader)) reader,
@@ -43,7 +43,7 @@ final class ReaderScope {
   /// The reader named [name], if one is in scope.
   Reader? named(String name) => _visible.where((r) => r.name == name).firstOrNull;
 
-  /// The unnamed readers a schema on [receiver] could use for [target]. [receiver]'s own instance readers shadow the
+  /// The unnamed readers a builder on [receiver] could use for [target]. [receiver]'s own instance readers shadow the
   /// others, and then a nullable reader is preferred for a nullable target.
   List<Reader> defaultsFor(Target target, InterfaceElement? receiver) {
     final usable = [

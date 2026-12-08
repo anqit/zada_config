@@ -2,27 +2,28 @@ import 'package:zada_config/zada_config.dart';
 
 part 'unions.g.dart';
 
-@ConfigSchema()
+@ConfigReadable()
 sealed class Shape {}
 
 final class Circle(final double radius) extends Shape;
 
-@ConfigSchema(discriminator: 'square')
+@ConfigName('square')
 final class Square(final double side) extends Shape;
 
 final class Polygon(final int sides) implements Shape {
-  @ConfigSchema(discriminator: 'regular')
+  @ConfigReadable()
+  @ConfigName('regular')
   factory Polygon.regular(int sides) => Polygon(sides);
 }
 
 enum Point implements Shape { origin, unit }
 
-@ConfigSchema(discriminatorKey: 'type')
+@ConfigReadable(discriminatorKey: 'type')
 sealed class Stroke implements Shape {}
 
 final class Solid([ final double width = 1.0 ]) extends Stroke;
 
 final class Dashed(final double width, final double gap) extends Stroke;
 
-@ConfigSchema()
+@ConfigReadable()
 class Canvas(final List<Shape> shapes, [ final Stroke? border ]);

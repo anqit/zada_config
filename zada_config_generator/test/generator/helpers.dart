@@ -5,24 +5,24 @@ import 'package:build_test/build_test.dart';
 import 'package:test/test.dart';
 import 'package:zada_config_generator/builder.dart';
 
-/// Runs the builder on `schema.dart` with [schema] as its body, alongside [others] in the same package.
-Future<TestBuilderResult> buildSchema(String schema, [ Map<String, String> others = const {} ]) async {
+/// Runs the builder on `input.dart` with [input] as its body, alongside [others] in the same package.
+Future<TestBuilderResult> buildInput(String input, [ Map<String, String> others = const {} ]) async {
   final readerWriter = TestReaderWriter(rootPackage: 'a');
   await readerWriter.testing.loadIsolateSources();
-  final (imports, body) = _splitImports(schema);
+  final (imports, body) = _splitImports(input);
 
   return testBuilder(
     configReaderBuilder(BuilderOptions.empty),
     {
-      'a|lib/schema.dart': [
+      'a|lib/input.dart': [
         if (!imports.any((i) => i.contains('package:zada_config/'))) "import 'package:zada_config/zada_config.dart';",
         ...imports,
-        "part 'schema.g.dart';",
+        "part 'input.g.dart';",
         body,
       ].join('\n'),
       for (final MapEntry(:key, :value) in others.entries) 'a|lib/$key': value,
     },
-    generateFor: { 'a|lib/schema.dart' },
+    generateFor: { 'a|lib/input.dart' },
     rootPackage: 'a',
     readerWriter: readerWriter,
   );
@@ -34,11 +34,11 @@ Future<TestBuilderResult> buildSchema(String schema, [ Map<String, String> other
   return (imports, lines.skip(imports.length).join('\n'));
 }
 
-/// The code generated for [schema], without whitespace; see [code].
-Future<String> generated(String schema, [ Map<String, String> others = const {} ]) async {
-  final result = await buildSchema(schema, others);
+/// The code generated for [input], without whitespace; see [code].
+Future<String> generated(String input, [ Map<String, String> others = const {} ]) async {
+  final result = await buildInput(input, others);
   expect(result.errors, isEmpty);
-  final output = result.readerWriter.testing.readString(AssetId('a', '.dart_tool/build/generated/a/lib/schema.config_reader.g.part'));
+  final output = result.readerWriter.testing.readString(AssetId('a', '.dart_tool/build/generated/a/lib/input.config_reader.g.part'));
   return output.replaceAll(_whitespace, '');
 }
 
@@ -53,7 +53,7 @@ import 'package:zada_config/zada_config.dart';
 
 class Seconds(final int value);
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
 ''';
 

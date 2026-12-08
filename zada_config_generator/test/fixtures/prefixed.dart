@@ -4,15 +4,15 @@ part 'prefixed.g.dart';
 
 enum Speed { slow, fast }
 
-@z.ConfigSchema()
+@z.ConfigReadable()
 class Engine(
   final Speed speed, [
   final List<Speed> gears = const [],
-  @z.ConfigKey('cylinders', useDefault: z.ConfigFallbackBehavior.whenNull) final int cylinders = 4,
+  @z.ConfigName('cylinders') @z.ConfigField(useDefault: z.ConfigFallbackBehavior.whenNull) final int cylinders = 4,
 ]);
 
-@z.ConfigSchema()
+@z.ConfigReadable()
 class Idle();
 
-@z.ConfigSchema()
+@z.ConfigReadable()
 class Pause(final Idle? idle);

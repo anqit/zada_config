@@ -10,14 +10,14 @@ import 'package:zada_config/zada_config.dart' as z;
 
 enum Mode { fast, safe }
 
-@z.ConfigSchema()
+@z.ConfigReadable()
 class Server(
   final String host, [
   final List<Mode> modes = const [],
-  @z.ConfigKey('port', useDefault: z.ConfigFallbackBehavior.whenNull) final int port = 80,
+  @z.ConfigName('PORT') @z.ConfigField(useDefault: z.ConfigFallbackBehavior.whenNull) final int port = 80,
 ]);
 
-@z.ConfigSchema()
+@z.ConfigReadable()
 class Idle();
 ''');
 
@@ -25,7 +25,7 @@ class Idle();
       expect(output, code(r"cursor.at('host').read(z.ConfigReader.string)"));
       expect(output, code(r"cursor.at('modes').read(z.ConfigReader.listOf(z.ConfigReader.byName<Mode>(Mode.values)).withDefault(const [])"));
       expect(output, code(
-        r"cursor.at('port').read(z.ConfigReader.integer.withDefault(80, fallbackWhen: z.ConfigFallbackBehavior.whenNull",
+        r"cursor.at('PORT').read(z.ConfigReader.integer.withDefault(80, fallbackWhen: z.ConfigFallbackBehavior.whenNull",
       ));
       expect(output, code(r'return z.Success(Idle());'));
     });
@@ -36,7 +36,7 @@ import 'package:zada_config/zada_config.dart' as z;
 
 String upper(String name) => name.toUpperCase();
 
-@z.ConfigSchema(rename: z.KeyMapper.of(upper))
+@z.ConfigReadable(rename: z.KeyMapper.of(upper))
 enum Level { low }
 ''');
 
@@ -64,7 +64,7 @@ import 'readers.dart' as r;
 
 final secondsReader = 0;
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(final Seconds timeout);
 ''', {
         'readers.dart': secondsReader,

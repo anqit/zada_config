@@ -5,30 +5,30 @@ import 'helpers.dart';
 
 void main() {
   group('annotation misuse', () {
-    test('@ConfigSchema outside a class', () async {
-      final error = await errorOf('configschema_outside_a_class');
+    test('@ConfigReadable outside a class', () async {
+      final error = await errorOf('configreadable_outside_a_class');
 
-      expect(error, contains('@ConfigSchema must annotate a class, an enum, a constructor, a builder function, or a reader'));
+      expect(error, contains('@ConfigReadable must annotate a class, an enum, a constructor, a builder function, or a reader'));
     });
 
-    test("@ConfigSchema on a constructor that isn't a class's", () async {
-      final error = await errorOf('configschema_on_a_constructor_that_isnt_a_classs');
+    test("@ConfigReadable on a constructor that isn't a class's", () async {
+      final error = await errorOf('configreadable_on_a_constructor_that_isnt_a_classs');
 
-      expect(error, contains('package:a/schema.dart:9:9: @ConfigSchema can only use constructors of classes, not of Mode'));
-      expect(error, contains('package:a/schema.dart:14:8: @ConfigSchema can only use constructors of classes, not of Port'));
+      expect(error, contains('package:a/input.dart:9:9: @ConfigReadable can only use constructors of classes, not of Mode'));
+      expect(error, contains('package:a/input.dart:14:8: @ConfigReadable can only use constructors of classes, not of Port'));
     });
 
-    test('@ConfigSchema on an abstract class without a factory', () async {
-      final error = await errorOf('configschema_on_an_abstract_class_without_a_factory');
+    test('@ConfigReadable on an abstract class without a factory', () async {
+      final error = await errorOf('configreadable_on_an_abstract_class_without_a_factory');
 
-      expect(error, contains('@ConfigSchema class Base needs a primary, unnamed, or a single constructor'
+      expect(error, contains('@ConfigReadable class Base needs a primary, unnamed, or a single constructor'
           ' (factories only, since Base is abstract)'));
     });
 
-    test('@ConfigSchema on a generative constructor of an abstract class', () async {
-      final error = await errorOf('configschema_on_a_generative_constructor_of_an_abstract_class');
+    test('@ConfigReadable on a generative constructor of an abstract class', () async {
+      final error = await errorOf('configreadable_on_a_generative_constructor_of_an_abstract_class');
 
-      expect(error, contains('@ConfigSchema on abstract class Base needs a factory constructor'));
+      expect(error, contains('@ConfigReadable on abstract class Base needs a factory constructor'));
     });
 
     test('invalid reader names', () async {
@@ -37,28 +37,33 @@ void main() {
       expect(error, contains("reader name 'not-valid' must be a valid Dart identifier"));
     });
 
-    test('@ConfigKey outside a schema constructor', () async {
-      final error = await errorOf('configkey_outside_a_schema_constructor');
+    test('@ConfigName and @ConfigField outside a builder', () async {
+      final error = await errorOf('name_and_field_outside_a_builder');
 
-      expect(error, contains('@ConfigKey must annotate a parameter of a @ConfigSchema constructor or function'));
+      expect(error, contains('2 @ConfigReadable problems'));
+      expect(error, contains('@ConfigName must annotate a parameter of a @ConfigReadable constructor or function'));
+      expect(error, contains('@ConfigField must annotate a parameter of a @ConfigReadable constructor or function'));
     });
 
-    test('@ConfigKey on a non-schema constructor of a schema class', () async {
-      final error = await errorOf('configkey_on_a_non_schema_constructor_of_a_schema_class');
+    test('@ConfigName and @ConfigField on an unannotated constructor of a readable class', () async {
+      final error = await errorOf('name_and_field_on_an_unannotated_constructor_of_a_readable_class');
 
-      expect(error, contains('@ConfigKey must annotate a parameter of a @ConfigSchema constructor or function'));
+      expect(error, contains('2 @ConfigReadable problems'));
+      expect(error, contains('@ConfigName must annotate a parameter of a @ConfigReadable constructor or function'));
+      expect(error, contains('@ConfigField must annotate a parameter of a @ConfigReadable constructor or function'));
     });
 
-    test('@ConfigSchema applied twice', () async {
-      final error = await errorOf('configschema_applied_twice');
+    test('@ConfigReadable applied twice', () async {
+      final error = await errorOf('configreadable_applied_twice');
 
-      expect(error, contains('@ConfigSchema can only be applied once'));
+      expect(error, contains('@ConfigReadable can only be applied once'));
     });
 
-    test('@ConfigKey applied twice', () async {
-      final error = await errorOf('configkey_applied_twice');
+    test('@ConfigName and @ConfigField applied twice', () async {
+      final error = await errorOf('name_and_field_applied_twice');
 
-      expect(error, contains('@ConfigKey can only be applied once'));
+      expect(error, contains('@ConfigName can only be applied once'));
+      expect(error, contains('@ConfigField can only be applied once'));
     });
   });
 
@@ -67,31 +72,31 @@ void main() {
       final error = await errorOf('unnamed_readers_for_one_type_clash');
 
       expect(error, contains(
-        'multiple unnamed readers for Inner: Inner in package:a/schema.dart, innerReader in package:a/schema.dart; '
-        'either remove redundant @ConfigSchema annotations or give them names to uniquely identify them',
+        'multiple unnamed readers for Inner: Inner in package:a/input.dart, innerReader in package:a/input.dart; '
+        'either remove redundant @ConfigReadable annotations or give them names to uniquely identify them',
       ));
     });
 
-    test('a class and a function schema clash when unnamed', () async {
-      final error = await errorOf('a_class_and_a_function_schema_clash_when_unnamed');
+    test('a class and a function builder clash when unnamed', () async {
+      final error = await errorOf('a_class_and_a_function_builder_clash_when_unnamed');
 
-      expect(error, contains('multiple unnamed readers for Server: Server in package:a/schema.dart, localServer in package:a/schema.dart'));
+      expect(error, contains('multiple unnamed readers for Server: Server in package:a/input.dart, localServer in package:a/input.dart'));
     });
 
     test('unnamed readers clash with built-ins', () async {
       final error = await errorOf('unnamed_readers_clash_with_built_ins');
 
       expect(error, contains(
-        'multiple unnamed readers for int: ConfigReader.integer (built in), parsePort in package:a/schema.dart, '
-        'lenientInt in package:a/schema.dart; '
-        'either remove redundant @ConfigSchema annotations or give them names to uniquely identify them',
+        'multiple unnamed readers for int: ConfigReader.integer (built in), parsePort in package:a/input.dart, '
+        'lenientInt in package:a/input.dart; '
+        'either remove redundant @ConfigReadable annotations or give them names to uniquely identify them',
       ));
     });
 
     test('generated names clash with declared readers', () async {
       final error = await errorOf('generated_names_clash_with_declared_readers');
 
-      expect(error, contains(r'$ServerReader is declared by multiple readers: Server in package:a/schema.dart, $ServerReader in package:a/schema.dart'));
+      expect(error, contains(r'$ServerReader is declared by multiple readers: Server in package:a/input.dart, $ServerReader in package:a/input.dart'));
     });
 
     test('generated names clash across types', () async {
@@ -108,8 +113,8 @@ void main() {
       expect(error, contains('value (int): multiple readers in scope: ConfigReader.integer, lenientInt'));
     });
 
-    test('a class schema and a given reader for the same type are ambiguous', () async {
-      final error = await errorOf('a_class_schema_and_a_given_reader_for_the_same_type_are_ambiguous');
+    test('a class builder and a given reader for the same type are ambiguous', () async {
+      final error = await errorOf('a_class_builder_and_a_given_reader_for_the_same_type_are_ambiguous');
 
       expect(error, contains(r'inner (Inner): multiple readers in scope: $InnerReader, innerReader'));
     });
@@ -119,7 +124,7 @@ void main() {
 
       expect(result.errors.single, contains('package:a/readers.dart'));
       expect(
-        result.readerWriter.testing.exists(AssetId('a', '.dart_tool/build/generated/a/lib/schema.config_reader.g.part')),
+        result.readerWriter.testing.exists(AssetId('a', '.dart_tool/build/generated/a/lib/input.config_reader.g.part')),
         isTrue,
       );
     });
@@ -127,11 +132,11 @@ void main() {
     test('problems in a library are reported together', () async {
       final error = await errorOf('problems_in_a_library_are_reported_together');
 
-      expect(error, contains('2 @ConfigSchema problems'));
-      expect(error, contains('package:a/schema.dart:4:5: @ConfigSchema must annotate a class, an enum, a constructor, a ConfigReader<T>'));
+      expect(error, contains('2 @ConfigReadable problems'));
+      expect(error, contains('package:a/input.dart:4:5: @ConfigReadable must annotate a class, an enum, a constructor, a ConfigReader<T>'));
       expect(
         error,
-        contains('package:a/schema.dart:7:7: @ConfigSchema must annotate a class, an enum, a constructor, a builder function, or a reader'),
+        contains('package:a/input.dart:7:7: @ConfigReadable must annotate a class, an enum, a constructor, a builder function, or a reader'),
       );
     });
 
@@ -140,7 +145,7 @@ void main() {
 
       expect(error, contains('Uses: 2 parameters have no reader'));
       expect(error, contains('timeout (Seconds): not in scope; found secondsReader in package:a/readers.dart, import it here'));
-      expect(error, contains('other (Object): annotate the type or a ConfigReader<Object> with @ConfigSchema'));
+      expect(error, contains('other (Object): annotate the type or a ConfigReader<Object> with @ConfigReadable'));
     });
 
     test('two readers in scope are ambiguous', () async {

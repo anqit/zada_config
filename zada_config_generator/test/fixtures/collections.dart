@@ -2,10 +2,10 @@ import 'package:zada_config/zada_config.dart';
 
 part 'collections.g.dart';
 
-@ConfigSchema()
+@ConfigReadable()
 class Item(final String name);
 
-@ConfigSchema()
+@ConfigReadable()
 class Inventory(
   final List<Item> items,
   final Map<String, int> counts,

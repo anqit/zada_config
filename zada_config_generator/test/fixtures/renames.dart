@@ -4,23 +4,23 @@ part 'renames.g.dart';
 
 String upper(String name) => name.toUpperCase();
 
-@ConfigSchema(rename: KeyMapper.kebab)
-enum Theme { darkMode, @ConfigKey('hc') highContrast }
+@ConfigReadable(rename: KeyMapper.kebab)
+enum Theme { darkMode, @ConfigName('hc') highContrast }
 
-@ConfigSchema(rename: KeyMapper.of(upper))
+@ConfigReadable(rename: KeyMapper.of(upper))
 enum Severity { low, high }
 
 String initial(String name) => name.substring(0, 1);
 
-@ConfigSchema(rename: KeyMapper.of(initial))
+@ConfigReadable(rename: KeyMapper.of(initial))
 enum Phonetic { alpha, apple, bravo, beta, charlie }
 
-@ConfigSchema(rename: KeyMapper.snake, discriminatorKey: 'kind')
+@ConfigReadable(rename: KeyMapper.snake, discriminatorKey: 'kind')
 sealed class Backend {}
 
 final class LocalDisk(final String rootPath) extends Backend;
 
 final class ObjectStore(final String bucketName) extends Backend;
 
-@ConfigSchema(rename: KeyMapper.kebab)
-class Site(final String siteName, final Theme theme, final Backend backend, @ConfigKey('LOG') final Severity logLevel);
+@ConfigReadable(rename: KeyMapper.kebab)
+class Site(final String siteName, final Theme theme, final Backend backend, @ConfigName('LOG') final Severity logLevel);

@@ -4,36 +4,27 @@ import 'package:zada_config/zada_config.dart';
 
 import 'names.dart';
 
-/// How a `@ConfigSchema(rename:)` turns the names config uses by default into the ones it's written with: its
+/// How a `@ConfigReadable(rename:)` turns the names config uses by default into the ones it's written with: its
 /// `KeyMapper`, with chains flattened into the [steps] that rewrite a name in turn.
 final class const Rename(final List<RenameStep> steps) {
   /// The rename [mapper], a `KeyMapper` constant, gives.
   factory of(DartObject mapper) => Rename(_stepsOf(mapper));
 
-  static final _keyMapperLibrary = Uri.parse('package:zada_config/src/key_mapper.dart');
-
-  /// The functions behind `KeyMapper`'s built-in constants, by name, with the constant each is.
-  static final _builtIns = <String, BuiltInStep>{
-    '_camel': const BuiltInStep(KeyMapper.camel, 'camel'),
-    '_pascal': const BuiltInStep(KeyMapper.pascal, 'pascal'),
-    '_snake': const BuiltInStep(KeyMapper.snake, 'snake'),
-    '_kebab': const BuiltInStep(KeyMapper.kebab, 'kebab'),
-    '_upper': const BuiltInStep(KeyMapper.upper, 'upper'),
-    '_lower': const BuiltInStep(KeyMapper.lower, 'lower'),
+  /// The steps of [mapper], a `KeyMapper` constant: a chain's steps in turn, a built-in by the name of its constant in
+  /// `KeyMapper.builtIns`, or a call to the function `KeyMapper.of` wraps.
+  static List<RenameStep> _stepsOf(DartObject mapper) => switch ((
+    mapper.getField('steps')?.toListValue(),
+    KeyMapper.builtIns[mapper.getField('constant')?.toStringValue()],
+    mapper.getField('rule')?.toFunctionValue(),
+  )) {
+    (final steps?, _, _) => [ for (final step in steps) ..._stepsOf(step) ],
+    (_, final builtIn?, _) => [ BuiltInStep(builtIn, mapper.getField('constant')!.toStringValue()!) ],
+    (_, _, final function?) => [ _callTo(function) ],
+    _ => const [],
   };
 
-  /// The steps of [mapper], a `KeyMapper` constant: a chain's steps in turn, or the function a mapper wraps.
-  static List<RenameStep> _stepsOf(DartObject mapper) =>
-      switch ((mapper.getField('steps')?.toListValue(), mapper.getField('rule')?.toFunctionValue())) {
-        (final steps?, _) => [ for (final step in steps) ..._stepsOf(step) ],
-        (_, final function?) => [ _stepOf(function) ],
-        _ => const [],
-      };
-
-  /// The step [function] is: a built-in one, or else a call to it.
-  static RenameStep _stepOf(ExecutableElement function) => switch (function) {
-    ExecutableElement(:final name?) when function.library.uri == _keyMapperLibrary && _builtIns.containsKey(name) =>
-        _builtIns[name]!,
+  /// A step that calls [function], a top-level function or a static method.
+  static CustomStep _callTo(ExecutableElement function) => switch (function) {
     ExecutableElement(enclosingElement: final InstanceElement owner) =>
         CustomStep(TopLevelRef(topLevelOf(owner), function.displayName)),
     _ => CustomStep(TopLevelRef(topLevelOf(function))),
@@ -52,7 +43,7 @@ final class const CustomStep(final Ref function) extends RenameStep;
 
 /// A name config uses: written out, or a [name] that generated code passes through the steps of a [Rename] it can't
 /// apply while generating.
-sealed class const ConfigName() {
+sealed class const KeyName() {
   /// [name], with the built-in steps of [rename] applied up to its first [CustomStep]; the rest are left to the
   /// generated code.
   factory of(String name, Rename? rename) {
@@ -72,7 +63,7 @@ sealed class const ConfigName() {
   String expression(Allocator allocator);
 }
 
-final class const LiteralName(final String value) extends ConfigName {
+final class const LiteralName(final String value) extends KeyName {
   @override
   String get literal => value;
 
@@ -80,7 +71,7 @@ final class const LiteralName(final String value) extends ConfigName {
   String expression(Allocator allocator) => "'${escapeString(value)}'";
 }
 
-final class const RenamedName(final List<RenameStep> steps, final String name) extends ConfigName {
+final class const RenamedName(final List<RenameStep> steps, final String name) extends KeyName {
   @override
   String? get literal => null;
 

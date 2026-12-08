@@ -6,7 +6,7 @@ void main() {
   group('unions', () {
     test('a sealed class reads its variants tagged by key, deriving readers for unannotated ones', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 sealed class Shape {}
 
 final class Circle(final double radius) extends Shape;
@@ -24,43 +24,44 @@ final ConfigReader<Shape> $ShapeReader = ConfigReader.tagged({
 """));
     });
 
-    test('discriminatorKey tags by a field, and discriminator replaces a tag', () async {
+    test('discriminatorKey tags by a field, and @ConfigName replaces a tag without declaring a builder', () async {
       final output = await generated('''
-@ConfigSchema(discriminatorKey: 'kind')
+@ConfigReadable(discriminatorKey: 'kind')
 sealed class Shape {}
 
-@ConfigSchema(discriminator: 'circle')
+@ConfigName('circle')
 final class Circle(final double radius) extends Shape;
 
 final class Square(final double side) extends Shape {
-  @ConfigSchema(discriminator: 'square')
+  @ConfigReadable()
+  @ConfigName('square')
   factory Square.of(double side) => Square(side * 2);
 }
 ''');
 
       expect(output, code(r"""
 final ConfigReader<Shape> $ShapeReader = ConfigReader.taggedBy('kind', {
-  'circle': $CircleReader,
+  'circle': _$CircleReader,
   'square': $SquareReader,
 });
 """));
-      expect(output, isNot(contains(r'_$CircleReader')));
+      expect(output, isNot(contains(r' $CircleReader')));
       expect(output, code(r'Square.of($side)'));
     });
 
     test("variants use the readers in scope: declared readers, enums and other unions", () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 sealed class Theme {}
 
 final class Custom(final String color) implements Theme;
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Custom> customReader = ConfigReader.string.map(Custom.new);
 
 enum Preset implements Theme { dark, light }
 
-@ConfigSchema(discriminatorKey: 'type')
+@ConfigReadable(discriminatorKey: 'type')
 sealed class Gradient implements Theme {}
 
 final class Linear(final String from, final String to) extends Gradient;
@@ -82,12 +83,12 @@ final ConfigReader<Gradient> $GradientReader = ConfigReader.taggedBy('type', {
 
     test('a union is the default reader for its type', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 sealed class Shape {}
 
 final class Circle(final double radius) extends Shape;
 
-@ConfigSchema()
+@ConfigReadable()
 class Canvas(final List<Shape> shapes, [ final Shape? focus ]);
 ''');
 
@@ -97,10 +98,10 @@ class Canvas(final List<Shape> shapes, [ final Shape? focus ]);
 
     test('a variant of two unions has one derived reader', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 sealed class Shape {}
 
-@ConfigSchema()
+@ConfigReadable()
 sealed class Drawable {}
 
 final class Circle(final double radius) implements Shape, Drawable;
@@ -112,34 +113,34 @@ final class Circle(final double radius) implements Shape, Drawable;
   });
 
   group('union errors', () {
-    test('discriminator options only apply to unions and their variants', () async {
-      final error = await errorOf('discriminator_options_only_apply_to_unions_and_their_variants');
+    test('discriminatorKey only applies to unions, and @ConfigName only tags their variants', () async {
+      final error = await errorOf('union_options_only_apply_to_unions_and_their_variants');
 
-      expect(error, contains('4 @ConfigSchema problems'));
+      expect(error, contains('4 @ConfigReadable problems'));
       expect(error, contains(
-        'package:a/schema.dart:4:7: @ConfigSchema(discriminatorKey:) only applies to a sealed class, which is read as a union',
+        'package:a/input.dart:4:7: @ConfigReadable(discriminatorKey:) only applies to a sealed class, which is read as a union',
       ));
-      expect(error, contains('package:a/schema.dart:7:7: @ConfigSchema(discriminatorKey:) only applies to a sealed class'));
+      expect(error, contains('package:a/input.dart:7:7: @ConfigReadable(discriminatorKey:) only applies to a sealed class'));
       expect(error, contains(
-        'package:a/schema.dart:10:7: @ConfigSchema(discriminator:) only applies to a variant of a @ConfigSchema sealed class',
+        'package:a/input.dart:10:7: @ConfigName must annotate a parameter of a @ConfigReadable constructor or function',
       ));
-      expect(error, contains('package:a/schema.dart:16:19: @ConfigSchema(discriminator:) only applies to a variant'));
+      expect(error, contains('package:a/input.dart:16:19: @ConfigName must annotate a parameter'));
     });
 
     test('variants must be readable and tagged uniquely', () async {
       final error = await errorOf('variants_must_be_readable_and_tagged_uniquely');
 
-      expect(error, contains('@ConfigSchema sealed class Empty has no subtypes to read'));
+      expect(error, contains('@ConfigReadable sealed class Empty has no subtypes to read'));
       expect(error, contains("variants of Odd can't be read: Boxed (generic), Mixed (a mixin)"));
-      expect(error, contains("variants of Twice give more than one discriminator: Both ('a', 'b')"));
-      expect(error, contains("variants of Shared share a tag: 'same' (First, Second); give one a discriminator"));
+      expect(error, contains("variants of Twice have more than one @ConfigName: Both ('a', 'b')"));
+      expect(error, contains("variants of Shared share a tag: 'same' (First, Second); give one a @ConfigName"));
     });
 
     test('variants need a reader', () async {
       final error = await errorOf('variants_need_a_reader');
 
       expect(error, contains('Shape: 2 variants have no reader'));
-      expect(error, contains('Inner: a sealed variant is a union of its own; annotate it with @ConfigSchema'));
+      expect(error, contains('Inner: a sealed variant is a union of its own; annotate it with @ConfigReadable'));
       expect(error, contains(
         'Outline: needs a primary, unnamed, or a single constructor (factories only, since Outline is abstract)',
       ));
@@ -149,7 +150,7 @@ final class Circle(final double radius) implements Shape, Drawable;
       final error = await errorOf('a_derived_variants_parameters_need_readers');
 
       expect(error, contains('Circle: 1 parameter has no reader'));
-      expect(error, contains('center (Point): annotate the type or a ConfigReader<Point> with @ConfigSchema'));
+      expect(error, contains('center (Point): annotate the type or a ConfigReader<Point> with @ConfigReadable'));
     });
 
     test('variants of a union tagged by a field must leave the tag alone', () async {

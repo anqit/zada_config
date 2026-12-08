@@ -3,7 +3,7 @@ import 'package:test/test.dart';
 import 'helpers.dart';
 
 void main() {
-  group('reader schemas', () {
+  group('reader builders', () {
     test('every supported shape', () async {
       final output = await generated('''
 class A(final int v);
@@ -11,21 +11,21 @@ class B(final int v);
 class C(final int v);
 class D(final int v);
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<A> aReader = ConfigReader.integer.map(A.new);
 
-@ConfigSchema()
+@ConfigReadable()
 ConfigReader<B> get bReader => ConfigReader.integer.map(B.new);
 
-@ConfigSchema()
+@ConfigReadable()
 ConfigReader<C> cReader() => ConfigReader.integer.map(C.new);
 
 class Readers {
-  @ConfigSchema()
+  @ConfigReadable()
   static ConfigResult<D> readD(ConfigCursor cursor) => cursor.asInteger().map(D.new);
 }
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(final A a, final B b, final C c, final D d);
 ''');
 
@@ -45,24 +45,24 @@ class E(final int v);
 
 typedef CursorRead<T> = ConfigResult<T> Function(ConfigCursor cursor);
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<A> Function() aReader = () => ConfigReader.integer.map(A.new);
 
-@ConfigSchema()
+@ConfigReadable()
 ConfigReader<B> Function() get bReader => () => ConfigReader.integer.map(B.new);
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigResult<C> Function(ConfigCursor) readC = (cursor) => cursor.asInteger().map(C.new);
 
-@ConfigSchema()
+@ConfigReadable()
 ConfigResult<D> Function(ConfigCursor) get readD => (cursor) => cursor.asInteger().map(D.new);
 
 class Readers {
-  @ConfigSchema()
+  @ConfigReadable()
   static final CursorRead<E> readE = (cursor) => cursor.asInteger().map(E.new);
 }
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(final A a, final B b, final C c, final D d, final E e);
 ''');
 
@@ -74,12 +74,12 @@ class Uses(final A a, final B b, final C c, final D d, final E e);
     });
 
     test('a nullable reader is not a reader', () async {
-      final result = await buildSchema('''
-@ConfigSchema()
+      final result = await buildInput('''
+@ConfigReadable()
 final ConfigReader<int>? maybeReader = null;
 ''');
 
-      expect(result.errors.join('\\n'), contains('@ConfigSchema must annotate a class, an enum, a constructor, a ConfigReader<T>'));
+      expect(result.errors.join('\\n'), contains('@ConfigReadable must annotate a class, an enum, a constructor, a ConfigReader<T>'));
     });
 
     test('builder types are written the way the library refers to them', () async {
@@ -89,13 +89,13 @@ import 'inner.dart' as i;
 
 typedef Inners = Map<String, (i.Inner, { int? count })>;
 
-@ConfigSchema()
+@ConfigReadable()
 i.Inner buildInner(int value) => i.Inner(value);
 
-@ConfigSchema()
+@ConfigReadable()
 List<i.Inner>? maybeInners(int count) => null;
 
-@ConfigSchema()
+@ConfigReadable()
 Inners buildInners(int count) => {};
 ''',
         { 'inner.dart': 'class Inner(final int value);\n' },
@@ -111,7 +111,7 @@ Inners buildInners(int count) => {};
         '''
 import 'readers.dart' as r;
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(final r.Seconds timeout);
 ''',
         {
@@ -120,7 +120,7 @@ import 'package:zada_config/zada_config.dart';
 
 class Seconds(final int value);
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
 ''',
         },
@@ -129,27 +129,27 @@ final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new
       expect(output, code("cursor.at('timeout').read(r.secondsReader)"));
     });
 
-    test('named readers are selected by @ConfigKey', () async {
+    test('named readers are selected by @ConfigField', () async {
       final output = await generated('''
 class Seconds(final int value);
 class Base();
 class Derived() extends Base;
 
-@ConfigSchema(name: 'seconds')
+@ConfigReadable(name: 'seconds')
 final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
 
-@ConfigSchema(name: 'derived')
+@ConfigReadable(name: 'derived')
 ConfigResult<Derived> readDerived(ConfigCursor cursor) => cursor.asInteger().map((_) => Derived());
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(
-  @ConfigKey('timeout', reader: 'seconds') final Seconds timeout,
-  @ConfigKey.reader('seconds') final Seconds? delay,
-  @ConfigKey.reader('derived') final Base base,
+  @ConfigName('TIMEOUT') @ConfigField(reader: 'seconds') final Seconds timeout,
+  @ConfigField(reader: 'seconds') final Seconds? delay,
+  @ConfigField(reader: 'derived') final Base base,
 );
 ''');
 
-      expect(output, code("cursor.at('timeout').read(secondsReader)"));
+      expect(output, code("cursor.at('TIMEOUT').read(secondsReader)"));
       expect(output, code("cursor.at('delay').read(secondsReader.nullable)"));
       expect(output, code("cursor.at('base').read(ConfigReader(readDerived))"));
     });
@@ -158,7 +158,7 @@ class Uses(
       final error = await errorOf('named_readers_are_never_used_implicitly');
 
       expect(error, contains(
-        'timeout (Seconds): no default reader; named readers in scope: seconds, millis - pick one with @ConfigKey(reader: ...)',
+        'timeout (Seconds): no default reader; named readers in scope: seconds, millis - pick one with @ConfigField(reader: ...)',
       ));
     });
 
@@ -166,14 +166,14 @@ class Uses(
       final output = await generated('''
 class Seconds(final int value);
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);
 
-@ConfigSchema(name: 'millis')
+@ConfigReadable(name: 'millis')
 final ConfigReader<Seconds> millisReader = ConfigReader.integer.map((ms) => Seconds(ms ~/ 1000));
 
-@ConfigSchema()
-class Uses(final Seconds timeout, @ConfigKey.reader('millis') final Seconds delay);
+@ConfigReadable()
+class Uses(final Seconds timeout, @ConfigField(reader: 'millis') final Seconds delay);
 ''');
 
       expect(output, code("cursor.at('timeout').read(secondsReader)"));
@@ -183,17 +183,17 @@ class Uses(final Seconds timeout, @ConfigKey.reader('millis') final Seconds dela
     test('unknown and mistyped names are reported', () async {
       final error = await errorOf('unknown_and_mistyped_names_are_reported');
 
-      expect(error, contains("label (String): reader 'count' (countReader in package:a/schema.dart) reads int, not String"));
+      expect(error, contains("label (String): reader 'count' (countReader in package:a/input.dart) reads int, not String"));
       expect(error, contains(
         "value (int): reader 'elsewhere' is not in scope; found elsewhereReader in package:a/readers.dart, import it here",
       ));
-      expect(error, contains("other (int): no @ConfigSchema(name: 'nowhere') found"));
+      expect(error, contains("other (int): no @ConfigReadable(name: 'nowhere') found"));
     });
 
     test('names must be unique', () async {
       final error = await errorOf('names_must_be_unique');
 
-      expect(error, contains("reader name 'count' is used by multiple readers: one in package:a/schema.dart, two in package:a/schema.dart"));
+      expect(error, contains("reader name 'count' is used by multiple readers: one in package:a/input.dart, two in package:a/input.dart"));
     });
 
     test('names must be unique across imports', () async {
@@ -206,10 +206,10 @@ class Uses(final Seconds timeout, @ConfigKey.reader('millis') final Seconds dela
       final output = await generated('''
 class Seconds(final int value);
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Seconds?> optionalSeconds = ConfigReader.integer.map((s) => s == 0 ? null : Seconds(s));
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(final Seconds? timeout);
 ''');
 
@@ -217,8 +217,8 @@ class Uses(final Seconds? timeout);
 
       final error = await errorOf('nullable_defaults_only_serve_fields_that_accept_null');
 
-      expect(error, contains('timeout (Seconds): annotate the type or a ConfigReader<Seconds> with @ConfigSchema'));
-      expect(error, contains('delay (Seconds): annotate the type or a ConfigReader<Seconds> with @ConfigSchema'));
+      expect(error, contains('timeout (Seconds): annotate the type or a ConfigReader<Seconds> with @ConfigReadable'));
+      expect(error, contains('delay (Seconds): annotate the type or a ConfigReader<Seconds> with @ConfigReadable'));
     });
 
     test('nullable fields prefer a nullable default and fall back to a non-null one', () async {
@@ -226,16 +226,16 @@ class Uses(final Seconds? timeout);
 class Seconds(final int value);
 class Millis(final int value);
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Seconds> seconds = ConfigReader.integer.map(Seconds.new);
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Seconds?> optionalSeconds = ConfigReader.integer.map((s) => s == 0 ? null : Seconds(s));
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Millis> millis = ConfigReader.integer.map(Millis.new);
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(final Seconds required, final Seconds? optional, final Millis? fallback);
 ''');
 
@@ -246,31 +246,31 @@ class Uses(final Seconds required, final Seconds? optional, final Millis? fallba
 
     test('named nullable readers need a field that accepts null', () async {
       final output = await generated('''
-@ConfigSchema(name: 'port')
+@ConfigReadable(name: 'port')
 final ConfigReader<int?> portReader = ConfigReader.integer.map((p) => p == 0 ? null : p);
 
-@ConfigSchema()
-class Uses(@ConfigKey.reader('port') final int? port);
+@ConfigReadable()
+class Uses(@ConfigField(reader: 'port') final int? port);
 ''');
 
       expect(output, code("cursor.at('port').read(portReader.nullable)"));
 
       final error = await errorOf('named_nullable_readers_need_a_field_that_accepts_null');
 
-      expect(error, contains("port (int): reader 'port' (portReader in package:a/schema.dart) reads int?, not int"));
-      expect(error, contains("fallback (int): reader 'port' (portReader in package:a/schema.dart) reads int?, not int"));
+      expect(error, contains("port (int): reader 'port' (portReader in package:a/input.dart) reads int?, not int"));
+      expect(error, contains("fallback (int): reader 'port' (portReader in package:a/input.dart) reads int?, not int"));
     });
 
     test('an unsupported shape fails even when unused', () async {
       final error = await errorOf('an_unsupported_shape_fails_even_when_unused');
 
-      expect(error, contains('@ConfigSchema must annotate a class, an enum, a constructor, a ConfigReader<T>'));
+      expect(error, contains('@ConfigReadable must annotate a class, an enum, a constructor, a ConfigReader<T>'));
     });
 
     test('instance members of extensions are rejected', () async {
       final error = await errorOf('instance_members_of_extensions_are_rejected');
 
-      expect(error, contains("@ConfigSchema can't be used on instance members of an extension; make it static"));
+      expect(error, contains("@ConfigReadable can't be used on instance members of an extension; make it static"));
     });
   });
 
@@ -282,32 +282,32 @@ class Location(final String path);
 class Mount(final Location at, final int port, final String host, final int size, final bool flag);
 
 class Paths(final String root) {
-  @ConfigSchema()
+  @ConfigReadable()
   Location location(String path) => Location(root + path);
 
-  @ConfigSchema(name: 'port')
+  @ConfigReadable(name: 'port')
   final ConfigReader<int> ports = ConfigReader.integer;
 
-  @ConfigSchema(name: 'host')
+  @ConfigReadable(name: 'host')
   ConfigReader<String> get hosts => ConfigReader.string;
 
-  @ConfigSchema(name: 'size')
+  @ConfigReadable(name: 'size')
   ConfigReader<int> sizes() => ConfigReader.integer;
 
-  @ConfigSchema(name: 'flag')
+  @ConfigReadable(name: 'flag')
   ConfigResult<bool> flag(ConfigCursor cursor) => cursor.read(ConfigReader.boolean);
 
-  @ConfigSchema()
+  @ConfigReadable()
   Mount mount(
     Location at,
-    @ConfigKey.reader('port') int port,
-    @ConfigKey.reader('host') String host,
-    @ConfigKey.reader('size') int size,
-    @ConfigKey.reader('flag') bool flag,
+    @ConfigField(reader: 'port') int port,
+    @ConfigField(reader: 'host') String host,
+    @ConfigField(reader: 'size') int size,
+    @ConfigField(reader: 'flag') bool flag,
   ) => Mount(at, port, host, size, flag);
 }
 
-@ConfigSchema()
+@ConfigReadable()
 class Other(final int n);
 ''');
 
@@ -329,13 +329,13 @@ class Other(final int n);
 class Port(final int number);
 
 class Box<T extends Object, U>(final ConfigReader<T> items, final U tag) {
-  @ConfigSchema()
+  @ConfigReadable()
   ConfigReader<T> get item => items;
 
-  @ConfigSchema()
+  @ConfigReadable()
   Box<T, U> rebuild(T first, T? second, List<T> rest) => this;
 
-  @ConfigSchema()
+  @ConfigReadable()
   Port port(int number) => Port(number);
 }
 ''');
@@ -349,14 +349,14 @@ class Box<T extends Object, U>(final ConfigReader<T> items, final U tag) {
     });
 
     test('a type parameter without a reader is missing like any other type', () async {
-      final result = await buildSchema('''
+      final result = await buildInput('''
 class Box<T>(final T value) {
-  @ConfigSchema()
+  @ConfigReadable()
   Box<T> rebuild(T value) => Box(value);
 }
 ''');
 
-      expect(result.errors.single, contains('value (T): annotate the type or a ConfigReader<T> with @ConfigSchema'));
+      expect(result.errors.single, contains('value (T): annotate the type or a ConfigReader<T> with @ConfigReadable'));
     });
 
     test('unnamed instance readers of different classes don\'t clash', () async {
@@ -364,12 +364,12 @@ class Box<T>(final T value) {
 class Location(final String path);
 
 class Paths(final String root) {
-  @ConfigSchema()
+  @ConfigReadable()
   Location location(String path) => Location(root + path);
 }
 
 class Mirrors(final String root) {
-  @ConfigSchema()
+  @ConfigReadable()
   Location location(String path) => Location(root + path);
 }
 ''');
@@ -382,11 +382,11 @@ class Mirrors(final String root) {
       final error = await errorOf('instance_readers_only_serve_their_own_class');
 
       expect(error, contains(
-        'at (Location): Paths.location in package:a/schema.dart is an instance reader, so only schemas on Paths can use it',
+        'at (Location): Paths.location in package:a/input.dart is an instance reader, so only builders on Paths can use it',
       ));
       expect(error, contains(
-        "port (int): reader 'port' (Paths.ports in package:a/schema.dart) is an instance reader, "
-        'so only schemas on Paths can use it',
+        "port (int): reader 'port' (Paths.ports in package:a/input.dart) is an instance reader, "
+        'so only builders on Paths can use it',
       ));
     });
 
@@ -396,21 +396,21 @@ class Location(final String path);
 
 class Mount(final Location at, final int port);
 
-@ConfigSchema()
+@ConfigReadable()
 Location location(String path) => Location(path);
 
 class Paths(final String root) {
-  @ConfigSchema()
+  @ConfigReadable()
   Location location(String path) => Location(root + path);
 
-  @ConfigSchema()
+  @ConfigReadable()
   ConfigReader<int> get ports => ConfigReader.integer;
 
-  @ConfigSchema()
+  @ConfigReadable()
   Mount mount(Location at, int port) => Mount(at, port);
 }
 
-@ConfigSchema()
+@ConfigReadable()
 class Site(final Location home, final int port);
 ''');
 
@@ -424,7 +424,7 @@ class Site(final Location home, final int port);
       final error = await errorOf('unnamed_instance_readers_of_one_class_clash');
 
       expect(error, contains(
-        'multiple unnamed readers for Location: Paths.location in package:a/schema.dart, Paths.locations in package:a/schema.dart',
+        'multiple unnamed readers for Location: Paths.location in package:a/input.dart, Paths.locations in package:a/input.dart',
       ));
     });
   });

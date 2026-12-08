@@ -30,6 +30,24 @@ void main() {
       expect(KeyMapper.pascal.then(KeyMapper.upper)('server_name'), 'SERVERNAME');
       expect(const KeyMapper.chain([])('serverName'), 'serverName');
     });
+
+    test('builtIns holds each built-in that is not a chain, by the name of its constant', () {
+      expect(KeyMapper.builtIns, {
+        'camel': KeyMapper.camel,
+        'pascal': KeyMapper.pascal,
+        'snake': KeyMapper.snake,
+        'kebab': KeyMapper.kebab,
+        'upper': KeyMapper.upper,
+        'lower': KeyMapper.lower,
+      });
+    });
+  });
+
+  group(r'$repeatedKeys', () {
+    test('describes each shared key with the labels that share it, and nothing when keys are distinct', () {
+      expect($repeatedKeys([ ('one', 'a'), ('two', 'b'), ('three', 'a') ]), [ "'a' (one, three)" ]);
+      expect($repeatedKeys([ ('one', 'a'), ('two', 'b') ]), isEmpty);
+    });
   });
 
   group(r'$distinctKeys', () {

@@ -86,7 +86,7 @@ void main() {
     });
   });
 
-  group('named schemas', () {
+  group('named builders', () {
     test('a class has its default and named readers', () async {
       final endpoint = await _read($EndpointReader, { 'host': 'api.example.com', 'port': 443 });
       final parsed = await _read($EndpointReader$url, { 'url': 'https://auth.example.com:8443' });
@@ -108,7 +108,7 @@ void main() {
       'metricsPort': 0,
     };
 
-    test('nested schemas, named readers and every reader shape', () async {
+    test('nested builders, named readers and every reader shape', () async {
       final service = await _read($ServiceReader, config);
 
       expect(service.server.host, 'example.com');
@@ -198,7 +198,7 @@ void main() {
     });
   });
 
-  group('nested schemas', () {
+  group('nested builders', () {
     const inners = { 'a': { 'x': 10 }, 'b': { 'x': 20 }, 'c': { 'x': 30 }, 'd': { 'x': 40 }, 'e': { 'x': 50 } };
 
     _presence<Nested>('follow the same rules', $NestedReader, inners, wrongType: 5, {
@@ -338,7 +338,7 @@ void main() {
       expect(site.logLevel, Severity.high);
     });
 
-    test('read a value @ConfigKey names, and not its own name', () async {
+    test('read a value @ConfigName names, and not its own name', () async {
       expect((await _read($SiteReader, {
         'site-name': 'docs',
         'theme': 'hc',
@@ -383,18 +383,18 @@ void main() {
       expect(engine.cylinders, 4);
     });
 
-    test('builds a schema without fields', () async {
+    test('builds a builder without fields', () async {
       expect(await _read($IdleReader, {}), isA<Idle>());
     });
 
-    test('a schema without fields still needs a map', () async {
+    test('a builder without fields still needs a map', () async {
       final idle = ConfigReader((cursor) => cursor.at('idle').read($IdleReader));
 
       expect(await _field(idle, (i) => i, { 'idle': null }), _fails<WrongTypeFailure>());
       expect(await _field(idle, (i) => i, { 'idle': 5 }), _fails<WrongTypeFailure>());
     });
 
-    test('a nullable field of a schema without fields reads null as null', () async {
+    test('a nullable field of a builder without fields reads null as null', () async {
       expect((await _read($PauseReader, { 'idle': null })).idle, isNull);
       expect((await _read($PauseReader, { 'idle': <String, dynamic>{} })).idle, isA<Idle>());
     });

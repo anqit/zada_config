@@ -1,5 +1,5 @@
 import 'package:zada_config/zada_config.dart';
 import 'seconds.dart';
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Seconds> secondsReader = ConfigReader.integer.map(Seconds.new);

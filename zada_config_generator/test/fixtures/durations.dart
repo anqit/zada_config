@@ -4,16 +4,16 @@ class Seconds(final int value);
 
 class Millis(final int value);
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Seconds> seconds = ConfigReader.integer.map(Seconds.new);
 
-@ConfigSchema(name: 'minutes')
+@ConfigReadable(name: 'minutes')
 ConfigReader<Seconds> minutes() => ConfigReader.integer.map((m) => Seconds(m * 60));
 
 abstract final class Readers {
-  @ConfigSchema()
+  @ConfigReadable()
   static ConfigResult<Millis> millis(ConfigCursor cursor) => cursor.asInteger().map(Millis.new);
 
-  @ConfigSchema(name: 'port')
+  @ConfigReadable(name: 'port')
   static ConfigReader<int?> get optionalPort => ConfigReader.integer.map((p) => p == 0 ? null : p);
 }

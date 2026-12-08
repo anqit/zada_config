@@ -1,4 +1,4 @@
 import 'package:zada_config/zada_config.dart';
 
-@ConfigSchema()
+@ConfigReadable()
 class Other(final int value);

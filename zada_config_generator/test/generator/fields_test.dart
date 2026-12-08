@@ -6,15 +6,15 @@ void main() {
   group('fields', () {
     test('built-in types, nullables, defaults and keys', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 class Server(
   final String host,
   final int? port,
   [ final double timeout = 2.5, ]
 );
 
-@ConfigSchema()
-class Flags({ @ConfigKey('is-on') required final bool on, final Uri? link });
+@ConfigReadable()
+class Flags({ @ConfigName('is-on') required final bool on, final Uri? link });
 ''');
 
       expect(output, code("cursor.at('host').read(ConfigReader.string)"));
@@ -28,7 +28,7 @@ class Flags({ @ConfigKey('is-on') required final bool on, final Uri? link });
 
     test('raw maps and lists use the built-in raw readers', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 class Raw(final Map<String, dynamic> map, final List<dynamic> list, final Map<String, Object?> objects);
 ''');
 
@@ -37,9 +37,9 @@ class Raw(final Map<String, dynamic> map, final List<dynamic> list, final Map<St
       expect(output, code(r"cursor.at('objects').read(ConfigReader.rawMap)"));
     });
 
-    test('schema readers read a map', () async {
+    test('builder readers read a map', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 class Server([ final int port = 80, ]);
 ''');
 
@@ -47,34 +47,34 @@ class Server([ final int port = 80, ]);
       expect(output, code('Server(\$port)); });'));
     });
 
-    test('nested schemas use their generated reader', () async {
+    test('nested builders use their generated reader', () async {
       final output = await generated('''
-@ConfigSchema()
+@ConfigReadable()
 class Inner(final int value);
 
-@ConfigSchema()
+@ConfigReadable()
 class Outer(final Inner inner);
 ''');
 
       expect(output, code(r"cursor.at('inner').read($InnerReader)"));
     });
 
-    test('nested schemas resolve regardless of declaration or build order', () async {
+    test('nested builders resolve regardless of declaration or build order', () async {
       final output = await generated(
         '''
 import 'inner.dart';
 
-@ConfigSchema()
+@ConfigReadable()
 class Outer(final Inner inner, final Later later);
 
-@ConfigSchema()
+@ConfigReadable()
 class Later(final int value);
 ''',
         {
           'inner.dart': '''
 import 'package:zada_config/zada_config.dart';
 
-@ConfigSchema()
+@ConfigReadable()
 class Inner(final int value);
 ''',
         },
@@ -90,26 +90,26 @@ class Inner(final int value);
       final output = await generated('''
 class const Seconds(final int value);
 
-@ConfigSchema()
+@ConfigReadable()
 final ConfigReader<Seconds> seconds = ConfigReader.integer.map(Seconds.new);
 
-@ConfigSchema(name: 'port')
+@ConfigReadable(name: 'port')
 final ConfigReader<int?> portReader = ConfigReader.integer.map((p) => p == 0 ? null : p);
 
-@ConfigSchema()
+@ConfigReadable()
 class Uses(
-  @ConfigKey(null, defaultValue: 80) final int port,
-  @ConfigKey(null, defaultValue: Seconds(5)) final Seconds timeout,
-  @ConfigKey(null, defaultValue: null) final String? name,
+  @ConfigField(defaultValue: 80) final int port,
+  @ConfigField(defaultValue: Seconds(5)) final Seconds timeout,
+  @ConfigField(defaultValue: null) final String? name,
   [
-    @ConfigKey(null, defaultValue: 2.0) final double ratio = 1.5,
-    @ConfigKey(null, useDefault: .whenNull) final int retries = 3,
-    @ConfigKey(null, useDefault: .whenInvalid) final int? level,
-    @ConfigKey(null, required: true) final int? tag,
-    @ConfigKey(null, required: true) final int count = 1,
-    @ConfigKey.reader('port', useDefault: .whenNull) final int metrics = 9090,
-    @ConfigKey(null, useDefault: .never) final int? link,
-    @ConfigKey(null, required: true, useDefault: .never) final int limit = 5,
+    @ConfigField(defaultValue: 2.0) final double ratio = 1.5,
+    @ConfigField(useDefault: .whenNull) final int retries = 3,
+    @ConfigField(useDefault: .whenInvalid) final int? level,
+    @ConfigField(required: true) final int? tag,
+    @ConfigField(required: true) final int count = 1,
+    @ConfigField(reader: 'port', useDefault: .whenNull) final int metrics = 9090,
+    @ConfigField(useDefault: .never) final int? link,
+    @ConfigField(required: true, useDefault: .never) final int limit = 5,
   ]
 );
 ''');
@@ -134,7 +134,7 @@ class Uses(
     });
 
     test('defaults are checked', () async {
-      final error = await errorOf('config_key_defaults_are_checked');
+      final error = await errorOf('field_defaults_are_checked');
 
       expect(error, contains('Uses: 6 parameters have an invalid default'));
       expect(error, contains("port (int): defaultValue 'eighty' is a String"));
