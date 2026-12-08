@@ -29,13 +29,13 @@ final class const ThisRef(final InterfaceElement receiver, final String member) 
 /// An import that reaches a library, and the `show`/`hide` filters of the import and each export along the way.
 typedef _Route = ({ LibraryImport import, List<List<NamespaceCombinator>> filters });
 
-/// How generated code in a library writes top-level names, using only the imports the library already has.
+/// How generated code in a library writes top-level names, using only the library's existing imports.
 final class Names {
   final LibraryElement _library;
   final Set<String> _declared;
   final Map<Uri, LibraryElement> _reached = {};
 
-  /// The routes to each library the imports reach.
+  /// The routes to each library reached by the imports.
   final Map<Uri, List<_Route>> _routes = {};
   final Map<TopLevel, String?> _names = {};
 
@@ -49,7 +49,7 @@ final class Names {
     }
   }
 
-  /// Every library the imports reach, directly or through exports.
+  /// Every library reached by the imports, directly or through exports.
   Iterable<LibraryElement> get libraries => _reached.values;
 
   /// How the library writes [symbol]: its own name, or `prefix.name` through a prefixed import. `null` when no import
@@ -69,16 +69,16 @@ final class Names {
   /// Whether [symbol] is in scope at all, as an extension must be for its members to apply.
   bool visible(TopLevel symbol) => symbol.library == _library.uri || _through(symbol).isNotEmpty;
 
-  /// How the library reaches [element]'s static members: by its own name, or else by the typedef it was [written] with,
-  /// when that typedef has no type parameters.
+  /// How the library reaches [element]'s static members: by its own name, or else by the typedef in [written], the
+  /// type as written, when that typedef has no type parameters.
   String? staticReference(InterfaceElement element, DartType written) => of(topLevelOf(element)) ?? switch (written.alias) {
     InstantiatedTypeAliasElement(element: final alias) when alias.typeParameters.isEmpty => of(topLevelOf(alias)),
     _ => null,
   };
 
-  /// How the library writes [type]: each class it mentions by the class's own name, or else by the typedef it was
-  /// written with, and each type parameter by its name, which is in scope where it can appear. `null` when some part of
-  /// it has no name here.
+  /// How the library writes [type]: each class mentioned by its own name, or else by the typedef used to write it, and
+  /// each type parameter by its name, which is in scope wherever it can appear. `null` when some part of [type] can't be
+  /// named here.
   String? typeSource(DartType type) {
     final source = switch (type) {
       DynamicType() => 'dynamic',
@@ -102,7 +102,7 @@ final class Names {
     null => null,
   };
 
-  /// [name] followed by [arguments], or `null` when any of them has no name here.
+  /// [name] followed by [arguments], or `null` when any of them can't be named here.
   String? _generic(String? name, List<DartType> arguments) {
     final sources = arguments.map(typeSource).toList();
     return switch ((name, sources)) {
@@ -149,7 +149,7 @@ final class Names {
     }
   }
 
-  /// The top-level names [library] declares, including the readers that will be generated in it.
+  /// The top-level names declared in [library], including the readers that will be generated in it.
   static Set<String> _declaredNames(LibraryElement library) => {
     for (final element in <Element>[
       ...library.classes, ...library.enums, ...library.mixins, ...library.extensionTypes, ...library.extensions,
@@ -168,11 +168,11 @@ final class Names {
       });
 }
 
-/// Writes names for one piece of generated code, remembering the symbols the library has no name for.
+/// Writes names for one piece of generated code, remembering the symbols that the library can't name.
 final class Allocator(final Names names) {
   final Set<TopLevel> unnamed = {};
 
-  /// How the code writes [symbol]; when the library has no name for it, its bare name, adding it to [unnamed].
+  /// How the code writes [symbol]; when the library can't name it, its bare name, adding it to [unnamed].
   String name(TopLevel symbol) => names.of(symbol) ?? _unnamed(symbol, symbol.name);
 
   String ref(Ref ref) => switch (ref) {

@@ -9,8 +9,8 @@ import 'package:zada_config_generator/builder.dart';
 
 /// The inputs of one test file's generator tests, in `test/inputs/[file]/`. A test's input is named after the test,
 /// unless `inputName:` names another; either name becomes a file name with [slug]. An input is a single library,
-/// `<slug>.dart`, or a directory, `<slug>/`, holding `input.dart` and the libraries it uses. Each input is built once,
-/// and an input that no test uses fails the file.
+/// `<slug>.dart`, or a directory, `<slug>/`, holding `input.dart` alongside its imported libraries. Each input is built
+/// once, and an input not used by any test fails the file.
 final class Inputs {
   Inputs(this.file) {
     tearDownAll(_checkUsed);
@@ -44,7 +44,7 @@ final class Inputs {
     test(name, () async => body(await (_builds[input] ??= _build(input))));
   }
 
-  /// The libraries of [input], by their asset path, and the build of them all.
+  /// The build of all the libraries in [input].
   Future<TestBuilderResult> _build(String input) async {
     final readerWriter = TestReaderWriter(rootPackage: 'a');
     await readerWriter.testing.loadIsolateSources();
@@ -73,7 +73,7 @@ final class Inputs {
           entry.path,
     ];
     if (unused.isNotEmpty) {
-      fail('inputs that no test uses: ${unused.join(', ')}');
+      fail('inputs not used by any test: ${unused.join(', ')}');
     }
   }
 }

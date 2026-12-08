@@ -7,14 +7,14 @@ import 'names.dart';
 import 'reader_scope.dart';
 import 'renames.dart';
 
-/// A [type], promoted to non-null, to find a reader for: whether it's [nullable], whether its reader may produce
+/// A [type], promoted to non-null, that needs a reader: whether it's [nullable], whether its reader may produce
 /// `null`, and the type as [declared].
 final class const Target(final DartType type, final bool nullable, final bool acceptsNull, final DartType declared) {
   String get display => declared.getDisplayString();
 }
 
-/// A builder's [parameter]: what its `@ConfigName` and `@ConfigField` say, the [target] to read, and how it's
-/// read.
+/// A builder's [parameter]: the options of its `@ConfigName` and `@ConfigField`, the [target] to read, and how to
+/// read it.
 final class const Field(
   final FormalParameterElement parameter,
   final FieldOptions options,
@@ -62,7 +62,7 @@ final class const Collection(final CollectionKind kind, final Target item, final
       '${allocator.configReader}.${kind.wrapper}(${items.expression(allocator)}${item.nullable ? '.nullable' : ''})';
 }
 
-/// An enum read by the name of one of its values, where [written] is the type it was declared with. The type argument
+/// An enum read by the name of one of its values, where [written] is its declared type. The type argument
 /// is explicit, since a context type, like a union's, would otherwise infer it.
 final class const ByName(final EnumElement element, final DartType written) extends Derivation {
   @override
@@ -120,7 +120,7 @@ final class const Unbuildable(final String reason) extends Unresolved;
 /// The target for a union's variant, [element].
 Target variantTarget(InterfaceElement element) => Target(element.thisType, false, false, element.thisType);
 
-/// Derives readers from what a library's [scope] can see.
+/// Derives readers from the readers visible in a library's [scope].
 final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) {
   /// How [readable] reads each of its builder's parameters.
   Build builder(ReadableBuilder readable) => Build(readable, [
@@ -177,8 +177,8 @@ final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) 
     for (final variant in union.variants) (variant, this.variant(variant.element)),
   ]);
 
-  /// The reader for a union's variant, [element]: its default reader, or else one built with the constructor a
-  /// class-level `@ConfigReadable` would use. A sealed variant is a union of its own, so it must say how it's tagged.
+  /// The reader for a union's variant, [element]: its default reader, or else one built with the constructor that a
+  /// class-level `@ConfigReadable` would pick. A sealed variant is a union of its own, so it must declare its tagging.
   Derivation variant(InterfaceElement element) => switch ((derive(variantTarget(element), null), element)) {
     (Missing(), ClassElement(isSealed: true)) => const Unbuildable(
       'a sealed variant is a union of its own; annotate it with @ConfigReadable to say how its variants are tagged',

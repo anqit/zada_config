@@ -139,7 +139,7 @@ final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor)
   static ConfigReader<Map<String, A>> mapOf<A>(ConfigReader<A> value) =>
       mapFields((key, cursor) => cursor.read(value).map((v) => (key, v)));
 
-  /// Reads a key with [key], and gives the choice it maps to in [choices].
+  /// Reads a key with [key], and gives the matching entry of [choices].
   static ConfigReader<A> choice<K, A>(ConfigReader<K> key, Map<K, A> choices) =>
       key.mapResultWithCursor((cursor, k) => switch (choices.containsKey(k)) {
         true => Success(choices[k] as A),

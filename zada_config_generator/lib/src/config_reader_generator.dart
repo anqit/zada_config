@@ -29,7 +29,7 @@ final class const ConfigReaderGenerator() extends Generator {
   /// the private readers of synthetic builders for unions' variants, the unions' readers, and the enums' readers.
   ///
   /// Instance members are called through an explicit `this`, since a bare name in an extension finds top-level
-  /// declarations before the members of the class it extends.
+  /// declarations before the members of the extended class.
   static Future<String> _generateAll(LibraryReaders readers, Deriver deriver, BuildStep buildStep) async {
     final unions = [ for (final union in readers.unions) deriver.union(union) ];
     final synthetic = {
@@ -57,7 +57,7 @@ final class const ConfigReaderGenerator() extends Generator {
     ].join('\n\n');
   }
 
-  /// Writes [readable]'s reader: a choice between the names config uses when it's renamed, and otherwise
+  /// Writes [readable]'s reader: a choice between the config names when it's renamed, and otherwise
   /// `ConfigReader.byName`.
   static String _generateEnum(ReadableEnum readable, Deriver deriver) {
     final element = readable.element;
@@ -74,7 +74,7 @@ final class const ConfigReaderGenerator() extends Generator {
 
   static ByName _enumByName(EnumElement element) => ByName(element, element.thisType);
 
-  /// `ConfigReader.choice` between the names [readable]'s values are read by.
+  /// `ConfigReader.choice` between the config names of [readable]'s values.
   static String _enumChoice(ReadableEnum readable, Allocator allocator) {
     final reference = allocator.staticReference(readable.element, readable.element.thisType);
     final configReader = allocator.configReader;
@@ -143,8 +143,8 @@ final class const ConfigReaderGenerator() extends Generator {
     ].join('\n'),
   };
 
-  /// [derivation], or for a reader generated in [library], the derivation of the builder, union or enum it's generated
-  /// for.
+  /// [derivation], or for a reader generated in [library], the derivation of the builder, union or enum behind that
+  /// reader.
   static Derivation _local(Derivation derivation, Uri library, LibraryReaders readers, Deriver deriver) {
     final symbol = switch (derivation) {
       Declared(reader: Reader(ref: TopLevelRef(:final symbol, member: null))) => symbol,
@@ -190,7 +190,7 @@ final class const ConfigReaderGenerator() extends Generator {
   static String _bound(InterfaceElement owner, TypeParameterElement parameter, DartType bound, Names names) =>
       names.typeSource(bound) ?? (throw InvalidGenerationSource(
         '${owner.displayName}: generated code can\'t name the bound ${bound.getDisplayString()} of '
-            '${parameter.displayName}; import the libraries that declare the types it mentions',
+            '${parameter.displayName}; import the libraries that declare the types in it',
         element: owner,
       ));
 
@@ -215,7 +215,7 @@ final class const ConfigReaderGenerator() extends Generator {
     final typeSource = names.typeSource(returned) ?? _fail(
       readable.builder,
       '${readable.label}: generated code can\'t name its type ${returned.getDisplayString()}; '
-          'import the libraries that declare the types it mentions',
+          'import the libraries that declare the types in it',
     );
 
     if (build.unresolved case final unresolved when unresolved.isNotEmpty) {
@@ -262,8 +262,7 @@ final class const ConfigReaderGenerator() extends Generator {
 
   static Never _fail(Element element, String message) => throw InvalidGenerationSource(message, element: element);
 
-  /// Fails with [problems] under a header for [label] that counts the [noun]s they're about, saying they [one] or
-  /// [many].
+  /// Fails with [problems] under a header for [label] that counts the [noun]s concerned, saying they [one] or [many].
   static void _failAll(Element element, String label, String noun, String one, String many, List<String> problems) {
     if (problems.isNotEmpty) {
       _fail(element, [
@@ -289,7 +288,7 @@ final class const ConfigReaderGenerator() extends Generator {
   }
 
   /// The result of calling [call] with every field's value, failing with every field's failures; [success] is how the
-  /// library writes `Success`, which only a builder without parameters needs.
+  /// library writes `Success`, needed only by a builder without parameters.
   static String _combine(List<_Field> fields, String call, String success) => switch (fields) {
     [] => '$success(${_call(fields, call)})',
     [ final field ] => '${field.local}.map((${field.local}) => ${_call(fields, call)})',
@@ -315,7 +314,7 @@ final class const ConfigReaderGenerator() extends Generator {
 }
 
 /// Explains why derivations for a builder on [receiver] found no reader, using the readers in [scope] and the [global]
-/// ones that aren't.
+/// readers outside it.
 final class const _Diagnosis(
   final ReaderScope scope,
   final List<Reader> global,
@@ -359,7 +358,7 @@ final class const _Diagnosis(
       'is an instance reader, so only builders on ${reader.receiver?.displayName} can use it';
 }
 
-/// A [field] as generated code reads it, with its `@ConfigField(defaultValue:)` expression, [configDefault].
+/// A [field], as read by generated code, with its `@ConfigField(defaultValue:)` expression, [configDefault].
 final class const _Field(final Field field, final Expression? configDefault) {
   FormalParameterElement get parameter => field.parameter;
 

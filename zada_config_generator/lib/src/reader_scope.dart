@@ -8,7 +8,7 @@ import 'derivation.dart';
 import 'library_readers.dart';
 import 'names.dart';
 
-/// The readers a library can use: the ones its generated code can name.
+/// The readers in scope for a library's generated code.
 final class ReaderScope {
   final Names names;
   final TypeSystem _typeSystem;
@@ -34,7 +34,7 @@ final class ReaderScope {
     }
   }
 
-  /// The named readers a builder on [receiver] could use for [target].
+  /// The named readers usable for [target] by a builder on [receiver].
   List<Reader> namedFor(Target target, InterfaceElement? receiver) => [
     for (final reader in _visible)
       if (reader.name != null && reader.usableOn(receiver) && accepts(_typeSystem, target, reader)) reader,
@@ -43,7 +43,7 @@ final class ReaderScope {
   /// The reader named [name], if one is in scope.
   Reader? named(String name) => _visible.where((r) => r.name == name).firstOrNull;
 
-  /// The unnamed readers a builder on [receiver] could use for [target]. [receiver]'s own instance readers shadow the
+  /// The unnamed readers usable for [target] by a builder on [receiver]. [receiver]'s own instance readers shadow the
   /// others, and then a nullable reader is preferred for a nullable target.
   List<Reader> defaultsFor(Target target, InterfaceElement? receiver) {
     final usable = [
@@ -61,7 +61,7 @@ final class ReaderScope {
   }
 }
 
-/// Whether [reader] reads exactly [target]'s type and may produce a value it can hold.
+/// Whether [reader] reads exactly [target]'s type and produces only values assignable to [target].
 bool accepts(TypeSystem typeSystem, Target target, Reader reader) =>
     typeSystem.isSubtypeOf(reader.type, target.type) && typeSystem.isSubtypeOf(target.type, reader.type)
         && (!reader.nullable || target.acceptsNull);
@@ -70,7 +70,7 @@ bool accepts(TypeSystem typeSystem, Target target, Reader reader) =>
 bool fits(TypeSystem typeSystem, Target target, Reader reader) =>
     typeSystem.isSubtypeOf(reader.type, target.type) && (!reader.nullable || target.acceptsNull);
 
-/// Every valid reader declared in the package being built and the libraries it depends on.
+/// Every valid reader declared in the package being built and in its dependencies.
 Future<List<Reader>> globalReaders(BuildStep buildStep) async {
   final resolver = buildStep.resolver;
   final libraries = {

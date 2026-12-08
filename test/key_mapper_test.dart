@@ -13,6 +13,17 @@ void main() {
       expect(KeyMapper.snake('http2Server'), 'http2_server');
       expect(KeyMapper.snake('kebab-case'), 'kebab_case');
       expect(KeyMapper.snake('ID'), 'id');
+      expect(KeyMapper.snake('v2Api'), 'v2_api');
+      expect(KeyMapper.snake('A2b'), 'a2b');
+      expect(KeyMapper.snake('ABc'), 'a_bc');
+    });
+
+    test('keeps digits with the word before them, after lowercase letters or capitals alike', () {
+      expect(KeyMapper.snake('http2Server'), 'http2_server');
+      expect(KeyMapper.snake('HTTP2Server'), 'http2_server');
+      expect(KeyMapper.snake('OAuth2Token'), 'o_auth2_token');
+      expect(KeyMapper.snake('ipv6'), 'ipv6');
+      expect(KeyMapper.snake('IPV6'), 'ipv6');
     });
 
     test('writes each case', () {

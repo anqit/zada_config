@@ -338,7 +338,7 @@ void main() {
       expect(site.logLevel, Severity.high);
     });
 
-    test('read a value @ConfigName names, and not its own name', () async {
+    test('read the name given by @ConfigName, and not the value\'s own name', () async {
       expect((await _read($SiteReader, {
         'site-name': 'docs',
         'theme': 'hc',
@@ -401,7 +401,7 @@ void main() {
   });
 
   group('instance readers', () {
-    test('call the builder on the instance they were read from', () async {
+    test('call the builder on the instance used to read them', () async {
       final mount = await _read(Paths('/srv').$MountReader, { 'at': { 'path': 'data' }, 'port': 8080 });
 
       expect(mount.at.path, '/srv/data');

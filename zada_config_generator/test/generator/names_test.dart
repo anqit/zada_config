@@ -20,11 +20,11 @@ void main() {
       expect(output, code(r"z.ConfigReader.choice(z.ConfigReader.string, z.$distinctKeys(["));
     });
 
-    inputs.error('zada_config needs an import for what generated code uses', (error) {
+    inputs.error('zada_config needs an import for the names used by generated code', (error) {
       expect(error, contains('Server: ConfigReader (package:zada_config/zada_config.dart) needs an import here'));
     });
 
-    inputs.error('extensions that generated code uses need to be in scope', (error) {
+    inputs.error('extensions used by generated code need to be in scope', (error) {
       expect(error, contains(
         'port (int): ConfigReaderNullableDefaultExtensions (package:zada_config/zada_config.dart) needs an import here',
       ));

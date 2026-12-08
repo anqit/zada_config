@@ -4,14 +4,14 @@ import 'package:zada_config/zada_config.dart';
 
 import 'names.dart';
 
-/// How a `@ConfigReadable(rename:)` turns the names config uses by default into the ones it's written with: its
-/// `KeyMapper`, with chains flattened into the [steps] that rewrite a name in turn.
+/// How a `@ConfigReadable(rename:)` maps default names to the names used in config: its `KeyMapper`, with chains
+/// flattened into the [steps] that rewrite a name in turn.
 final class const Rename(final List<RenameStep> steps) {
-  /// The rename [mapper], a `KeyMapper` constant, gives.
+  /// The rename given by [mapper], a `KeyMapper` constant.
   factory of(DartObject mapper) => Rename(_stepsOf(mapper));
 
-  /// The steps of [mapper], a `KeyMapper` constant: a chain's steps in turn, a built-in by the name of its constant in
-  /// `KeyMapper.builtIns`, or a call to the function `KeyMapper.of` wraps.
+  /// The steps of [mapper], a `KeyMapper` constant: a chain's steps in turn, a built-in found in `KeyMapper.builtIns`
+  /// by the name of its constant, or a call to the function wrapped by `KeyMapper.of`.
   static List<RenameStep> _stepsOf(DartObject mapper) => switch ((
     mapper.getField('steps')?.toListValue(),
     KeyMapper.builtIns[mapper.getField('constant')?.toStringValue()],
@@ -38,11 +38,11 @@ sealed class const RenameStep();
 /// before it.
 final class const BuiltInStep(final KeyMapper mapper, final String name) extends RenameStep;
 
-/// Any other [function], which generated code calls.
+/// Any other [function], called by the generated code.
 final class const CustomStep(final Ref function) extends RenameStep;
 
-/// A name config uses: written out, or a [name] that generated code passes through the steps of a [Rename] it can't
-/// apply while generating.
+/// A name used in config: written out, or a [name] that the generated code passes through the steps of a [Rename]
+/// that can't be applied while generating.
 sealed class const KeyName() {
   /// [name], with the built-in steps of [rename] applied up to its first [CustomStep]; the rest are left to the
   /// generated code.
@@ -75,7 +75,7 @@ final class const RenamedName(final List<RenameStep> steps, final String name) e
   @override
   String? get literal => null;
 
-  /// Each step called on what the one before it gave, starting from [name]: `KeyMapper.snake(upper('serverName'))`.
+  /// Each step called on the result of the step before it, starting from [name]: `KeyMapper.snake(upper('serverName'))`.
   @override
   String expression(Allocator allocator) => steps.fold("'${escapeString(name)}'", (renamed, step) => switch (step) {
     BuiltInStep(name: final constant) => '${allocator.name(zadaConfig('KeyMapper'))}.$constant($renamed)',

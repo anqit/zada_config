@@ -2,9 +2,10 @@
 /// function with [KeyMapper.of], or several rules in turn with [KeyMapper.chain]. A mapper can be called like a
 /// function.
 ///
-/// The built-in cases split a name into words at each `_`, `-` or space, before a capital that follows a lowercase
-/// letter or digit, and before the last capital of a run that a lowercase letter follows: `serverClientId` is server,
-/// client, id; `httpURL` is http, url; `URLParser` is url, parser.
+/// The built-in cases split a name into words at each `_`, `-` or space, before a capital that comes after a lowercase
+/// letter or digit, and before the last capital of a run when a lowercase letter comes next. Digits stay with the word
+/// before them: `serverClientId` is server, client, id; `httpURL` is http, url; `URLParser` is url, parser;
+/// `HTTP2Server` and `http2Server` are both http2, server.
 sealed class const KeyMapper() {
   /// `serverClientId`
   static const KeyMapper camel = _BuiltIn('camel', _camel);
@@ -38,10 +39,10 @@ sealed class const KeyMapper() {
     'lower': lower,
   };
 
-  /// The mapper [rule] gives.
+  /// A mapper that applies [rule].
   const factory KeyMapper.of(String Function(String) rule) = _Rule;
 
-  /// Each of [steps] in turn, each rewriting what the one before it gave.
+  /// Each of [steps] in turn, each rewriting the result of the step before it.
   const factory KeyMapper.chain(List<KeyMapper> steps) = _Chain;
 
   /// [name], rewritten.
@@ -82,7 +83,9 @@ String _upper(String name) => name.toUpperCase();
 
 String _lower(String name) => name.toLowerCase();
 
-final _word = RegExp(r'[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])|[A-Z]+(?=[A-Z][a-z])|[0-9]+');
+/// A word: an optional capital and then lowercase letters or digits, or a run of capitals and then any digits, which
+/// leaves the last capital to the word after it when that word continues in lowercase.
+final _word = RegExp(r'[A-Z]?[a-z0-9]+|[A-Z]+[0-9]*(?![a-z])');
 
 /// [name]'s words, in lowercase.
 List<String> _words(String name) => [ for (final match in _word.allMatches(name)) match[0]!.toLowerCase() ];

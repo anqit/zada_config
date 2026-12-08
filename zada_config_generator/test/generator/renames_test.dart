@@ -6,7 +6,7 @@ void main() {
   final inputs = Inputs('renames');
 
   group('renames', () {
-    inputs.output('a built-in rule renames parameter keys while generating, but not keys @ConfigName gives', (output) {
+    inputs.output('a built-in rule renames parameter keys while generating, but not keys given by @ConfigName', (output) {
       expect(output, code(r"cursor.at('host-name').read(ConfigReader.string)"));
       expect(output, code(r"cursor.at('PORT').read(ConfigReader.integer)"));
     });
@@ -29,12 +29,12 @@ void main() {
       expect(output, code(r"cursor.at(KeyMapper.upper(KeyMapper.kebab(trimmed('xHostName'))))"));
     });
 
-    inputs.output("a builder's rule doesn't apply to the builders it reads", (output) {
+    inputs.output("a builder's rule doesn't apply to the builders read by it", (output) {
       expect(output, code(r"cursor.at('inner_value').read($InnerReader)"));
       expect(output, code(r"cursor.at('someValue').read(ConfigReader.integer)"));
     });
 
-    inputs.output('an enum reads renamed values, and values @ConfigName names', (output) {
+    inputs.output('an enum reads renamed values, and values named by @ConfigName', (output) {
       expect(output, code(r"""
 final ConfigReader<Theme> $ThemeReader = ConfigReader.choice(ConfigReader.string, {
   'dark-mode': Theme.darkMode,
@@ -57,7 +57,7 @@ ConfigReader.choice(ConfigReader.string, $distinctKeys([
 """));
     });
 
-    inputs.output("a union renames tags from class names, but not tags @ConfigName gives or its variants' keys", (output) {
+    inputs.output("a union renames tags from class names, but not tags given by @ConfigName, nor its variants' keys", (output) {
       expect(output, code(r"""
 ConfigReader.tagged({
   'big_circle': _$BigCircleReader,
@@ -80,7 +80,7 @@ ConfigReader.taggedBy('type', $distinctKeys([
     inputs.error('renames and enum value names are checked where they are declared', (error) {
       expect(error, contains('6 @ConfigReadable problems'));
       expect(error, contains(
-        '@ConfigReadable(rename:) only applies to what the generator reads: a builder, an enum or a union',
+        '@ConfigReadable(rename:) only applies to a builder, an enum or a union',
       ));
       expect(error, contains("values of Mode share a name: 'fast' (fast, quick); give one a @ConfigName"));
       expect(error, contains("variants of Shape share a tag: 'circle' (Circle, CIRCLE); give one a @ConfigName"));

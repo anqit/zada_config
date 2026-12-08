@@ -6,7 +6,7 @@ void main() {
   final inputs = Inputs('types');
 
   group('enums', () {
-    inputs.output('are read by name, through the prefix they are imported with', (output) {
+    inputs.output('are read by name, through the prefix of their import', (output) {
       expect(output, code(r"cursor.at('level').read(ConfigReader.byName<Level>(Level.values))"));
       expect(output, code(r"cursor.at('mode').read(ConfigReader.byName<m.Mode>(m.Mode.values))"));
       expect(output, code(r"cursor.at('levels').read(ConfigReader.listOf(ConfigReader.byName<Level>(Level.values)))"));

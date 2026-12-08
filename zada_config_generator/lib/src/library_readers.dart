@@ -29,7 +29,7 @@ final class const Reader(
   final ReaderShape shape,
   final String location,
 ) {
-  /// The class this reader is an instance member of, or `null` when it isn't one.
+  /// The class that owns this reader when it's an instance member, or `null` otherwise.
   InterfaceElement? get receiver => switch (ref) {
     ThisRef(:final receiver) => receiver,
     TopLevelRef() => null,
@@ -62,7 +62,7 @@ bool _isPrivate(Element element) => element.displayName.startsWith('_');
 
 String _prefix(bool private) => private ? '_' : '';
 
-/// The class whose instances [element] belongs to, for an instance member of a class, enum, mixin or extension type.
+/// The class that owns [element], when it's an instance member of a class, enum, mixin or extension type.
 InterfaceElement? receiverOf(Element element) => switch (element) {
   FieldElement(isStatic: false, enclosingElement: final InterfaceElement owner)
       || MethodElement(isStatic: false, enclosingElement: final InterfaceElement owner)
@@ -70,7 +70,7 @@ InterfaceElement? receiverOf(Element element) => switch (element) {
   _ => null,
 };
 
-/// A builder to derive a reader of [type] from: a constructor, a top-level function, a static method or an instance
+/// A builder from which to derive a reader of [type]: a constructor, a top-level function, a static method or an instance
 /// method. A [synthetic] builder has no `@ConfigReadable` of its own: it's generated for a union's variant that has no
 /// reader, and its reader is private.
 final class const ReadableBuilder(
@@ -83,7 +83,7 @@ final class const ReadableBuilder(
 }) {
   String get readerName => generatedReaderName(type.element, name, forcePrivate: synthetic);
 
-  /// The class an instance method builder is called on; its reader is generated in that class's extension.
+  /// The class on which an instance method builder is called; its reader is generated in that class's extension.
   InterfaceElement? get receiver => receiverOf(builder);
 
   Reader get reader => Reader(
@@ -137,7 +137,7 @@ final class const ReadableUnion(
   );
 }
 
-/// An enum read by the name of one of its [values], each with the name config uses for it. It's [renamed] when its
+/// An enum read by the name of one of its [values], each with its config name. It's [renamed] when its
 /// `@ConfigReadable` gives `rename:` or any value has a `@ConfigName`, even if every name comes out the same.
 final class const ReadableEnum(
   final EnumElement element,
@@ -157,7 +157,7 @@ final class const ReadableEnum(
   );
 }
 
-/// The constructor a class-level `@ConfigReadable` uses; only factories can be called on an abstract class.
+/// The constructor used by a class-level `@ConfigReadable`; only factories can be called on an abstract class.
 ConstructorElement? classConstructor(ClassElement element) {
   final callables = [
     for (final constructor in element.constructors)
@@ -172,7 +172,7 @@ ConstructorElement? classConstructor(ClassElement element) {
 String constructorNeeded(ClassElement element) =>
     'needs a primary, unnamed, or a single constructor'
     '${_isAbstract(element) ? ' (factories only, since ${element.displayName} is abstract)' : ''};'
-    ' or annotate the specific constructor to use';
+    ' or annotate the constructor that should be used';
 
 bool _isAbstract(ClassElement element) => element.isAbstract || element.isSealed;
 
@@ -186,7 +186,7 @@ bool _isCallable(ConstructorElement constructor) {
   return isFactory || !isAbstract;
 }
 
-/// What a `@ConfigReadable` says.
+/// The options of a `@ConfigReadable`.
 final class const _ReadableOptions(
   /// The reader's name, from `name:`.
   final String? name,
@@ -205,22 +205,22 @@ final class const _ReadableOptions(
   );
 }
 
-/// The name [element]'s `@ConfigName` gives; `null` when it has none.
+/// The name given by [element]'s `@ConfigName`; `null` when it has none.
 String? configNameOf(Element element) => _nameChecker.firstAnnotationOf(element)?.getField('name')?.toStringValue();
 
-/// [element]'s config name: the one its `@ConfigName` gives, or else [name] renamed by [rename].
+/// [element]'s config name: the one given by its `@ConfigName`, or else [name] renamed by [rename].
 KeyName _keyNameOf(Element element, String name, Rename? rename) => switch (configNameOf(element)) {
   final given? => LiteralName(given),
   null => KeyName.of(name, rename),
 };
 
-/// What a parameter's `@ConfigName` and `@ConfigField` say, or the defaults when it has neither.
+/// The options of a parameter's `@ConfigName` and `@ConfigField`, or the defaults when it has neither.
 final class const FieldOptions(
-  /// The config key: the name `@ConfigName` gives, or else the parameter's name, renamed by its builder's `rename:`.
+  /// The config key: the name given by `@ConfigName`, or else the parameter's name, renamed by its builder's `rename:`.
   final KeyName key,
-  /// The name of the reader `reader:` picks.
+  /// The name of the reader picked by `reader:`.
   final String? reader,
-  /// When the default is used, from `useDefault:`; `null` when it doesn't say.
+  /// When the default is used, from `useDefault:`; `null` when not given.
   final ConfigFallbackBehavior? useDefault,
   /// Whether `required: true` makes the key required in config.
   final bool required,
@@ -262,7 +262,7 @@ final class const _EnumDeclaration(final ReadableEnum readable) extends _Declara
 
 final class const _DeclarationFailure(final Element element, final String message) extends _Declaration;
 
-/// The readers and builders a library declares, and any misuse of the annotations in it.
+/// The readers and builders declared by a library, and any misuse of the annotations in it.
 final class LibraryReaders {
   static final _cache = Expando<LibraryReaders>();
 
@@ -363,15 +363,15 @@ final class LibraryReaders {
     }
   }
 
-  /// Where [element] is declared, as `uri:line:column`; `null` for a library, whose problems name what they're about.
+  /// Where [element] is declared, as `uri:line:column`; `null` for a library, whose problems name their subject.
   static String? _locationOf(Element element) => switch ((element.firstFragment, element.firstFragment.libraryFragment)) {
     (LibraryFragment(), _) || (_, null) => null,
     (final fragment, final file?) =>
         '${file.source.uri}:${file.lineInfo.getLocation(fragment.nameOffset ?? fragment.offset)}',
   };
 
-  /// What a `@ConfigReadable` saying [options] on [element] declares. Checks that apply to every kind of declaration are
-  /// made here; each kind's helper checks the rest.
+  /// The declaration made by a `@ConfigReadable` with [options] on [element]. Checks that apply to every kind of
+  /// declaration are made here; each kind's helper checks the rest.
   static _Declaration _declare(Element element, _ReadableOptions options, TypeSystem typeSystem) => switch (element) {
     _ when options.name != null && !_identifier.hasMatch(options.name!) =>
         _DeclarationFailure(element, "reader name '${options.name}' must be a valid Dart identifier"),
@@ -391,7 +391,7 @@ final class LibraryReaders {
     _ => switch ((_shapeOf(element), element)) {
       (_?, _) when options.rename != null => _DeclarationFailure(
         element,
-        '@ConfigReadable(rename:) only applies to what the generator reads: a builder, an enum or a union',
+        '@ConfigReadable(rename:) only applies to a builder, an enum or a union',
       ),
       ((final shape, final type), _) => _declareReader(element, options.name, shape, type, typeSystem),
       (null, final ExecutableElement function) when function is! PropertyAccessorElement =>
@@ -405,8 +405,8 @@ final class LibraryReaders {
     },
   };
 
-  /// A class-level `@ConfigReadable`: a union for a sealed class, or else built with the constructor [classConstructor]
-  /// picks.
+  /// A class-level `@ConfigReadable`: a union for a sealed class, or else built with the constructor picked by
+  /// [classConstructor].
   static _Declaration _declareClass(ClassElement element, _ReadableOptions options) => switch (classConstructor(element)) {
     _ when element.typeParameters.isNotEmpty => _genericClassFailure(element, element),
     _ when element.isSealed => _declareUnion(element, options),
@@ -497,7 +497,7 @@ final class LibraryReaders {
     };
   }
 
-  /// Each name known while generating that more than one of [named] has, with the elements that share it:
+  /// Each name known while generating and shared by more than one of [named], with the elements that share it:
   /// `'same' (First, Second)`.
   static List<String> _sharedNames(List<(Element, KeyName)> named) => $repeatedKeys([
     for (final (element, name) in named)
@@ -526,7 +526,7 @@ final class LibraryReaders {
   static bool _isVariant(InterfaceElement element) => _supertypesOf(element).any((supertype) =>
       supertype is ClassElement && supertype.isSealed && _readableChecker.hasAnnotationOf(supertype));
 
-  /// The tags the `@ConfigName`s on [element] and its constructors give it.
+  /// The tags given by the `@ConfigName`s on [element] and its constructors.
   static List<String> _tagsOf(InterfaceElement element) => {
     for (final annotated in <Element>[ element, ...element.constructors ]) ?configNameOf(annotated),
   }.toList();
@@ -539,7 +539,7 @@ final class LibraryReaders {
     _ => 'an extension type',
   };
 
-  /// `@ConfigReadable` on [function], a builder of the class it returns, which must not be generic or asynchronous.
+  /// `@ConfigReadable` on [function], a builder of its return type, which must not be generic or asynchronous.
   static _Declaration _declareFunction(ExecutableElement function, _ReadableOptions options, TypeSystem typeSystem) {
     final _ReadableOptions(:name, :rename) = options;
     final returnType = function.returnType;
@@ -557,7 +557,7 @@ final class LibraryReaders {
     };
   }
 
-  /// The reader [element] declares, of the [shape] its type has, reading [type].
+  /// The reader declared by [element], with the [shape] of its type, reading [type].
   static _Declaration _declareReader(Element element, String? name, ReaderShape shape, DartType type, TypeSystem typeSystem) {
     final receiver = receiverOf(element);
     return _ReaderDeclaration(Reader(
@@ -601,7 +601,7 @@ final class LibraryReaders {
     }
   }
 
-  /// The name [reader] declares, in its class for an instance reader; `null` for a static member, which is declared in
+  /// The name declared by [reader], in its class for an instance reader; `null` for a static member, which is declared in
   /// its owner.
   static (InterfaceElement?, String)? _declaredName(Reader reader) => switch (reader.ref) {
     TopLevelRef(:final symbol, member: null) => (null, symbol.name),
@@ -610,7 +610,7 @@ final class LibraryReaders {
   };
 
 
-  /// The shape of the reader [element] declares, from the type of a reference to it: a variable's type, a getter's
+  /// The shape of the reader declared by [element], from the type of a reference to it: a variable's type, a getter's
   /// return type, or a function's tear-off type.
   static (ReaderShape, DartType)? _shapeOf(Element element) => switch (element) {
     PropertyInducingElement(:final type) || GetterElement(returnType: final type) => _shapeOfType(type),
@@ -660,7 +660,7 @@ final class LibraryReaders {
   }
 }
 
-/// The groups of [readers] that share a key, for each key more than one of them has; readers whose key is `null` are
+/// The groups of [readers] that share a key, for each key shared by more than one of them; readers with a `null` key are
 /// left out.
 List<(K, List<Reader>)> clashes<K extends Object>(Iterable<Reader> readers, K? Function(Reader reader) keyOf) => [
   for (final MapEntry(:key, :value) in readers.groupListsBy(keyOf).entries)
