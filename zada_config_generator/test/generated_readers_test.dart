@@ -8,6 +8,7 @@ import 'fixtures/foreign.dart';
 import 'fixtures/instances.dart';
 import 'fixtures/prefixed.dart';
 import 'fixtures/presence.dart';
+import 'fixtures/renames.dart';
 import 'fixtures/server.dart';
 import 'fixtures/shapes.dart';
 import 'fixtures/service.dart';
@@ -319,6 +320,48 @@ void main() {
     test('an unknown tag fails', () async {
       expect(await _failures($ShapeReader, { 'Triangle': <String, Object>{} }), [ isA<InvalidValueFailure>() ]);
       expect(await _failures($StrokeReader, { 'type': 'Dotted' }), [ isA<InvalidValueFailure>() ]);
+    });
+  });
+
+  group('renames', () {
+    test('read renamed keys, values and tags', () async {
+      final site = await _read($SiteReader, {
+        'site-name': 'docs',
+        'theme': 'dark-mode',
+        'backend': { 'kind': 'object_store', 'bucketName': 'assets' },
+        'LOG': 'HIGH',
+      });
+
+      expect(site.siteName, 'docs');
+      expect(site.theme, Theme.darkMode);
+      expect(site.backend, isA<ObjectStore>().having((store) => store.bucketName, 'bucketName', 'assets'));
+      expect(site.logLevel, Severity.high);
+    });
+
+    test('read a value @ConfigKey names, and not its own name', () async {
+      expect((await _read($SiteReader, {
+        'site-name': 'docs',
+        'theme': 'hc',
+        'backend': { 'kind': 'local_disk', 'rootPath': '/srv' },
+        'LOG': 'LOW',
+      })).theme, Theme.highContrast);
+      expect(await _failures($SiteReader, {
+        'site-name': 'docs',
+        'theme': 'highContrast',
+        'backend': { 'kind': 'local_disk', 'rootPath': '/srv' },
+        'LOG': 'low',
+      }), [
+        isA<InvalidValueFailure>().having((f) => f.toString(), 'message', contains('expected one of dark-mode, hc')),
+        isA<InvalidValueFailure>().having((f) => f.toString(), 'message', contains('expected one of LOW, HIGH')),
+      ]);
+    });
+
+    test('a custom rename giving values one name fails when the reader is first used, naming them all', () {
+      expect(() => $PhoneticReader, throwsA(isA<ArgumentError>().having(
+        (e) => e.message,
+        'message',
+        "keys must be distinct: 'a' (alpha, apple), 'b' (bravo, beta)",
+      )));
     });
   });
 

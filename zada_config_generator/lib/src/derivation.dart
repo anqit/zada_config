@@ -5,6 +5,7 @@ import 'package:analyzer/dart/element/type_system.dart';
 import 'library_readers.dart';
 import 'names.dart';
 import 'reader_scope.dart';
+import 'renames.dart';
 
 /// A [type], promoted to non-null, to find a reader for: whether it's [nullable], whether its reader may produce
 /// `null`, and the type as [declared].
@@ -122,13 +123,13 @@ Target variantTarget(InterfaceElement element) => Target(element.thisType, false
 final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) {
   /// How [schema] reads each of its builder's parameters.
   Build schema(Schema schema) => Build(schema, [
-    for (final parameter in schema.builder.formalParameters) field(parameter, schema.receiver),
+    for (final parameter in schema.builder.formalParameters) field(parameter, schema.receiver, schema.rename),
   ]);
 
-  /// [parameter] of a schema on [receiver], and its reader; [receiver] is `null` unless the schema is an instance
-  /// method.
-  Field field(FormalParameterElement parameter, InterfaceElement? receiver) {
-    final options = KeyOptions.of(parameter);
+  /// [parameter] of a schema on [receiver] that renames default keys with [rename], and its reader; [receiver] is
+  /// `null` unless the schema is an instance method.
+  Field field(FormalParameterElement parameter, InterfaceElement? receiver, Rename? rename) {
+    final options = KeyOptions.of(parameter, rename);
     final target = Target(
       typeSystem.promoteToNonNull(parameter.type),
       typeSystem.isNullable(parameter.type),
@@ -182,7 +183,7 @@ final class const Deriver(final ReaderScope scope, final TypeSystem typeSystem) 
       'a sealed variant is a union of its own; annotate it with @ConfigSchema to say how its variants are tagged',
     ),
     (Missing(), final ClassElement element) => switch (classConstructor(element)) {
-      final constructor? => schema(Schema(constructor, element.thisType, null, false, true)),
+      final constructor? => schema(Schema(constructor, element.thisType, null, false, synthetic: true)),
       null => Unbuildable(constructorNeeded(element)),
     },
     (final derivation, _) => derivation,

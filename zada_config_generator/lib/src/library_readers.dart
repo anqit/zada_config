@@ -8,6 +8,7 @@ import 'package:source_gen/source_gen.dart';
 import 'package:zada_config/zada_config.dart';
 
 import 'names.dart';
+import 'renames.dart';
 
 const _schemaChecker = TypeChecker.typeNamed(ConfigSchema, inPackage: 'zada_config');
 const _keyChecker = TypeChecker.typeNamed(ConfigKey, inPackage: 'zada_config');
@@ -48,13 +49,17 @@ final class const Reader(
   String get typeName => '${type.getDisplayString()}${nullable ? '?' : ''}';
 }
 
-String generatedReaderName(Element element, String? name) =>
-    '${_privacy(element)}\$${element.displayName}Reader${name == null ? '' : '\$$name'}';
+/// The name of the reader generated for [element], `$TypeReader` or `$TypeReader$name`; private when [element] is, or
+/// always with [forcePrivate].
+String generatedReaderName(Element element, String? name, { bool forcePrivate = false }) =>
+    '${_prefix(forcePrivate || _isPrivate(element))}\$${element.displayName}Reader${name == null ? '' : '\$$name'}';
 
 /// The extension that holds the generated instance readers of [owner].
-String generatedExtensionName(InterfaceElement owner) => '${_privacy(owner)}\$${owner.displayName}Readers';
+String generatedExtensionName(InterfaceElement owner) => '${_prefix(_isPrivate(owner))}\$${owner.displayName}Readers';
 
-String _privacy(Element element) => element.displayName.startsWith('_') ? '_' : '';
+bool _isPrivate(Element element) => element.displayName.startsWith('_');
+
+String _prefix(bool private) => private ? '_' : '';
 
 /// The class whose instances [element] belongs to, for an instance member of a class, enum, mixin or extension type.
 InterfaceElement? receiverOf(Element element) => switch (element) {
@@ -65,15 +70,17 @@ InterfaceElement? receiverOf(Element element) => switch (element) {
 };
 
 /// A builder to derive a reader of [type] from: a constructor, a top-level function, a static method or an instance
-/// method. A [derived] schema has no `@ConfigSchema` of its own; it reads a union's variant, with a private reader.
+/// method. A [synthetic] schema has no `@ConfigSchema` of its own: it's generated for a union's variant that has no
+/// reader, and its reader is private.
 final class const Schema(
   final ExecutableElement builder,
   final InterfaceType type,
   final String? name,
-  final bool nullable, [
-  final bool derived = false,
-]) {
-  String get readerName => derived ? '_\$${type.element.displayName}Reader' : generatedReaderName(type.element, name);
+  final bool nullable, {
+  final Rename? rename,
+  final bool synthetic = false,
+}) {
+  String get readerName => generatedReaderName(type.element, name, forcePrivate: synthetic);
 
   /// The class an instance method builder is called on; its reader is generated in that class's extension.
   InterfaceElement? get receiver => receiverOf(builder);
@@ -107,7 +114,7 @@ final class const Schema(
 }
 
 /// A subtype of a union's sealed class, and the [tag] that picks it in config.
-final class const Variant(final InterfaceElement element, final String tag);
+final class const Variant(final InterfaceElement element, final ConfigName tag);
 
 /// A sealed class read as one of its [variants]: tagged by a key naming the variant, or with [discriminatorKey], by a
 /// field holding its tag.
@@ -129,8 +136,14 @@ final class const Union(
   );
 }
 
-/// An enum read by the name of one of its values.
-final class const EnumSchema(final EnumElement element, final String? name) {
+/// An enum read by the name of one of its [values], each with the name config uses for it. It's [renamed] when its
+/// `@ConfigSchema` gives `rename:` or any value has a `@ConfigKey`, even if every name comes out the same.
+final class const EnumSchema(
+  final EnumElement element,
+  final String? name,
+  final List<(FieldElement, ConfigName)> values,
+  final bool renamed,
+) {
   String get readerName => generatedReaderName(element, name);
 
   Reader get reader => Reader(
@@ -180,18 +193,24 @@ final class const _SchemaOptions(
   final String? discriminatorKey,
   /// A variant's tag, from `discriminator:`.
   final String? discriminator,
+  /// How default names are renamed, from `rename:`.
+  final Rename? rename,
 ) {
   factory of(DartObject annotation) => _SchemaOptions(
     annotation.getField('name')?.toStringValue(),
     annotation.getField('discriminatorKey')?.toStringValue(),
     annotation.getField('discriminator')?.toStringValue(),
+    switch (annotation.getField('rename')) {
+      null || DartObject(isNull: true) => null,
+      final mapper => Rename.of(mapper),
+    },
   );
 }
 
 /// What a parameter's `@ConfigKey` says, or the defaults when it has none.
 final class const KeyOptions(
-  /// The config key, which is the parameter's name unless `key:` gives one.
-  final String key,
+  /// The config key, which is the parameter's name, renamed by its schema, unless `key:` gives one.
+  final ConfigName key,
   /// The name of the reader `reader:` picks.
   final String? reader,
   /// When the default is used, from `useDefault:`; `null` when it doesn't say.
@@ -201,10 +220,14 @@ final class const KeyOptions(
   /// Whether `defaultValue:` gives a default.
   final bool hasDefaultValue,
 ) {
-  factory of(FormalParameterElement parameter) {
+  /// [parameter]'s options, in a schema that renames default names with [rename].
+  factory of(FormalParameterElement parameter, Rename? rename) {
     final annotation = _keyChecker.firstAnnotationOf(parameter);
     return KeyOptions(
-      annotation?.getField('key')?.toStringValue() ?? parameter.displayName,
+      switch (annotation?.getField('key')?.toStringValue()) {
+        final key? => LiteralName(key),
+        null => ConfigName.of(parameter.displayName, rename),
+      },
       annotation?.getField('reader')?.toStringValue(),
       switch (annotation?.getField('useDefault')?.getField('index')?.toIntValue()) {
         final index? => ConfigFallbackBehavior.values[index],
@@ -284,9 +307,21 @@ final class LibraryReaders {
           if (element is ClassElement) ?classConstructor(element),
     };
     for (final element in elements) {
-      if (_keyChecker.hasAnnotationOf(element)
-          && !(element is FormalParameterElement && builders.contains(element.enclosingElement))) {
-        problems.add((element, '@ConfigKey must annotate a parameter of a @ConfigSchema constructor or function'));
+      switch (_keyChecker.firstAnnotationOf(element)) {
+        case null:
+          break;
+        case _ when element is FormalParameterElement && builders.contains(element.enclosingElement):
+          break;
+        case final annotation when _isSchemaEnumValue(element):
+          if (_enumValueKeyProblem(annotation) case final problem?) {
+            problems.add((element, '@ConfigKey on enum value ${element.displayName} can only set its config name; $problem'));
+          }
+        case _:
+          problems.add((
+            element,
+            '@ConfigKey must annotate a parameter of a @ConfigSchema constructor or function, '
+                'or a value of a @ConfigSchema enum',
+          ));
       }
       if (_keyChecker.annotationsOf(element).length > 1) {
         problems.add((element, '@ConfigKey can only be applied once; combine key and reader in one annotation'));
@@ -294,6 +329,30 @@ final class LibraryReaders {
     }
 
     _checkUnique(library);
+  }
+
+  /// Whether [element] is a value of an enum with `@ConfigSchema`.
+  static bool _isSchemaEnumValue(Element element) => switch (element) {
+    FieldElement(isEnumConstant: true, :final enclosingElement) => _schemaChecker.hasAnnotationOf(enclosingElement),
+    _ => false,
+  };
+
+  /// What to fix in [annotation], a `@ConfigKey` on an enum value, so that it gives a key and nothing else; `null` when
+  /// it already does.
+  static String? _enumValueKeyProblem(DartObject annotation) {
+    final extra = [
+      if (annotation.getField('reader')?.isNull == false) 'reader:',
+      if (annotation.getField('defaultValue')?.isNull == false) 'defaultValue:',
+      if (annotation.getField('useDefault')?.isNull == false) 'useDefault:',
+      if (annotation.getField('required')?.toBoolValue() == true) 'required:',
+    ];
+    return switch ([
+      if (annotation.getField('key')?.toStringValue() == null) 'give it a key',
+      if (extra.isNotEmpty) 'remove ${extra.join(', ')}',
+    ]) {
+      [] => null,
+      final fixes => fixes.join(' and '),
+    };
   }
 
   void throwProblems() {
@@ -344,9 +403,13 @@ final class LibraryReaders {
     Element(enclosingElement: ExtensionElement(name: null)) =>
         _DeclarationFailure(element, "@ConfigSchema can't be used on members of an unnamed extension; name the extension"),
     _ => switch ((_shapeOf(element), element)) {
+      (_?, _) when options.rename != null => _DeclarationFailure(
+        element,
+        '@ConfigSchema(rename:) only applies to what the generator reads: a schema, an enum or a union',
+      ),
       ((final shape, final type), _) => _declareReader(element, options.name, shape, type, typeSystem),
       (null, final ExecutableElement function) when function is! PropertyAccessorElement =>
-          _declareFunction(function, options.name, typeSystem),
+          _declareFunction(function, options, typeSystem),
       (null, _) => _DeclarationFailure(
         element,
         '@ConfigSchema must annotate a class, an enum, a constructor, a ConfigReader<T>, a no-argument function'
@@ -363,18 +426,35 @@ final class LibraryReaders {
     _ when options.discriminator != null && !_isVariant(element) => _discriminatorFailure(element),
     _ when element.isSealed => _declareUnion(element, options),
     _ when options.discriminatorKey != null => _discriminatorKeyFailure(element),
-    final constructor? => _SchemaDeclaration(Schema(constructor, element.thisType, options.name, false)),
+    final constructor? =>
+        _SchemaDeclaration(Schema(constructor, element.thisType, options.name, false, rename: options.rename)),
     null => _DeclarationFailure(element, '@ConfigSchema class ${element.displayName} ${constructorNeeded(element)}'),
   };
 
-  /// An enum's `@ConfigSchema`: a reader of its values by name. A generic enum can't be read without its type
-  /// arguments.
-  static _Declaration _declareEnum(EnumElement element, _SchemaOptions options) => switch (element) {
-    EnumElement(typeParameters: [ _, ... ]) => _genericClassFailure(element, element),
-    _ when options.discriminatorKey != null => _discriminatorKeyFailure(element),
-    _ when options.discriminator != null && !_isVariant(element) => _discriminatorFailure(element),
-    _ => _EnumDeclaration(EnumSchema(element, options.name)),
-  };
+  /// An enum's `@ConfigSchema`: a reader of its values by name, given by `@ConfigKey` or else renamed. A generic enum
+  /// can't be read without its type arguments.
+  static _Declaration _declareEnum(EnumElement element, _SchemaOptions options) {
+    final constants = element.fields.where((field) => field.isEnumConstant).toList();
+    final values = [
+      for (final constant in constants)
+        (constant, switch (_keyChecker.firstAnnotationOf(constant)?.getField('key')?.toStringValue()) {
+          final key? => LiteralName(key) as ConfigName,
+          null => ConfigName.of(constant.displayName, options.rename),
+        }),
+    ];
+    final renamed = options.rename != null || constants.any(_keyChecker.hasAnnotationOf);
+    final shared = _sharedNames(values);
+    return switch (element) {
+      EnumElement(typeParameters: [ _, ... ]) => _genericClassFailure(element, element),
+      _ when options.discriminatorKey != null => _discriminatorKeyFailure(element),
+      _ when options.discriminator != null && !_isVariant(element) => _discriminatorFailure(element),
+      _ when shared.isNotEmpty => _DeclarationFailure(
+        element,
+        'values of ${element.displayName} share a name: ${shared.join(', ')}; give one a @ConfigKey',
+      ),
+      _ => _EnumDeclaration(EnumSchema(element, options.name, values, renamed)),
+    };
+  }
 
   /// `@ConfigSchema` on [constructor], which must belong to a class that isn't generic and must be callable.
   static _Declaration _declareConstructor(ConstructorElement constructor, _SchemaOptions options) =>
@@ -387,7 +467,8 @@ final class LibraryReaders {
           constructor,
           '@ConfigSchema on abstract class ${owner.displayName} needs a factory constructor',
         ),
-        final ClassElement owner => _SchemaDeclaration(Schema(constructor, owner.thisType, options.name, false)),
+        final ClassElement owner =>
+            _SchemaDeclaration(Schema(constructor, owner.thisType, options.name, false, rename: options.rename)),
         final owner => _DeclarationFailure(
           constructor,
           '@ConfigSchema can only use constructors of classes, not of ${owner.displayName}',
@@ -414,7 +495,13 @@ final class LibraryReaders {
   static _Declaration _declareUnion(ClassElement element, _SchemaOptions options) {
     final subtypes = _subtypesOf(element);
     final tags = { for (final subtype in subtypes) subtype: _discriminatorsOf(subtype) };
-    final variants = [ for (final MapEntry(:key, :value) in tags.entries) Variant(key, value.firstOrNull ?? key.displayName) ];
+    final variants = [
+      for (final MapEntry(:key, :value) in tags.entries)
+        Variant(key, switch (value.firstOrNull) {
+          final tag? => LiteralName(tag),
+          null => ConfigName.of(key.displayName, options.rename),
+        }),
+    ];
     final unreadable = [
       for (final subtype in subtypes)
         if (_unreadable(subtype) case final reason?) '${subtype.displayName} ($reason)',
@@ -423,10 +510,7 @@ final class LibraryReaders {
       for (final MapEntry(:key, :value) in tags.entries)
         if (value.length > 1) '${key.displayName} (${value.map((tag) => "'$tag'").join(', ')})',
     ];
-    final shared = [
-      for (final MapEntry(:key, :value) in variants.groupListsBy((variant) => variant.tag).entries)
-        if (value.length > 1) "'$key' (${value.map((variant) => variant.element.displayName).join(', ')})",
-    ];
+    final shared = _sharedNames([ for (final variant in variants) (variant.element, variant.tag) ]);
     final name = element.displayName;
     return switch (variants) {
       [] => _DeclarationFailure(element, '@ConfigSchema sealed class $name has no subtypes to read'),
@@ -439,6 +523,13 @@ final class LibraryReaders {
       _ => _UnionDeclaration(Union(element, options.name, options.discriminatorKey, variants)),
     };
   }
+
+  /// Each name that more than one of [named] is known to have before the generated code runs, with the elements that
+  /// share it: `'same' (First, Second)`.
+  static List<String> _sharedNames(List<(Element, ConfigName)> named) => [
+    for (final MapEntry(:key, :value) in named.groupListsBy((entry) => entry.$2.literal).entries)
+      if (key != null && value.length > 1) "'$key' (${value.map((entry) => entry.$1.displayName).join(', ')})",
+  ];
 
   /// The classes, enums, mixins and extension types that directly extend, implement or mix in [element].
   static List<InterfaceElement> _subtypesOf(ClassElement element) {
@@ -478,14 +569,16 @@ final class LibraryReaders {
   };
 
   /// `@ConfigSchema` on [function], a builder of the class it returns, which must not be generic or asynchronous.
-  static _Declaration _declareFunction(ExecutableElement function, String? name, TypeSystem typeSystem) {
+  static _Declaration _declareFunction(ExecutableElement function, _SchemaOptions options, TypeSystem typeSystem) {
+    final _SchemaOptions(:name, :rename) = options;
     final returnType = function.returnType;
     return switch (typeSystem.promoteToNonNull(returnType)) {
       _ when function.typeParameters.isNotEmpty =>
           _DeclarationFailure(function, "@ConfigSchema can't generate a reader from generic ${function.displayName}"),
       InterfaceType(isDartAsyncFuture: true) || InterfaceType(isDartAsyncFutureOr: true) =>
           _DeclarationFailure(function, '@ConfigSchema builder ${function.displayName} must be synchronous'),
-      final InterfaceType type => _SchemaDeclaration(Schema(function, type, name, typeSystem.isNullable(returnType))),
+      final InterfaceType type =>
+          _SchemaDeclaration(Schema(function, type, name, typeSystem.isNullable(returnType), rename: rename)),
       _ => _DeclarationFailure(
         function,
         '@ConfigSchema builder ${function.displayName} must return a class type, not ${returnType.getDisplayString()}',

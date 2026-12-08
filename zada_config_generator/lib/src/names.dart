@@ -199,6 +199,9 @@ final class Allocator(final Names names) {
   }
 }
 
+/// [value] escaped for a single-quoted string literal.
+String escapeString(String value) => value.replaceAll(r'\', r'\\').replaceAll("'", r"\'").replaceAll(r'$', r'\$');
+
 /// A message saying that [symbols] need importing.
 String needsImport(Set<TopLevel> symbols) =>
     '${symbols.map((s) => '${s.name} (${s.library})').join(', ')} '

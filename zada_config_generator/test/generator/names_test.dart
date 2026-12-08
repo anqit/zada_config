@@ -30,6 +30,19 @@ class Idle();
       expect(output, code(r'return z.Success(Idle());'));
     });
 
+    test("zada_config's helper for computed names is written through its prefix", () async {
+      final output = await generated('''
+import 'package:zada_config/zada_config.dart' as z;
+
+String upper(String name) => name.toUpperCase();
+
+@z.ConfigSchema(rename: z.KeyMapper.of(upper))
+enum Level { low }
+''');
+
+      expect(output, code(r"z.ConfigReader.choice(z.ConfigReader.string, z.$distinctKeys(["));
+    });
+
     test('zada_config needs an import for what generated code uses', () async {
       final error = await errorOf('zada_config_needs_an_import');
 

@@ -9,6 +9,7 @@ methods; for sealed classes, read as unions of their subtypes; and for enums, re
 |---|---|---|
 | `library_readers.dart` | Find what one library declares: its readers, schemas, unions and enums, plus any misused annotations. | `Reader`, `Schema`, `Union`, `EnumSchema`, `LibraryReaders` |
 | `names.dart` | Write top-level names the way a library refers to them, through the imports it already has. | `TopLevel`, `Ref`, `Names`, `Allocator` |
+| `renames.dart` | Read a `@ConfigSchema(rename:)` mapper, and write the names it gives. | `Rename`, `RenameStep`, `ConfigName` |
 | `reader_scope.dart` | Work out which readers a library can see. | `ReaderScope` |
 | `derivation.dart` | Work out how each parameter is read, from the readers in scope and the rules that combine them. | `Deriver`, `Derivation`, `Target` |
 | `config_reader_generator.dart` | Write out the code for each schema. | `ConfigReaderGenerator`, `_Field` |
@@ -41,7 +42,9 @@ on each library. `source_gen:combining_builder` then merges the output into the 
    Readers for instance methods are getters instead, collected into one extension per class (see below).
 6. `_generateUnion(tagged)` runs for each union, and emits its reader (see below).
 7. `_generateEnum(schema)` runs for each enum, and emits
-   `final ConfigReader<E> $EReader = ConfigReader.byName<E>(E.values);`.
+   `final ConfigReader<E> $EReader = ConfigReader.byName<E>(E.values);`. An enum with `rename:`, or with
+   `@ConfigKey` on any value, gets `ConfigReader.choice` between its config names instead, even when every name comes
+   out unchanged.
 
 For example:
 
@@ -137,8 +140,8 @@ final ConfigReader<Shape> $ShapeReader = ConfigReader.tagged({
 - **Tagging.** By default a union is tagged by key: `{ "Circle": { "radius": 1.0 } }`, read with
   `ConfigReader.tagged`. With `@ConfigSchema(discriminatorKey: 'type')`, it's tagged by a field of the variant's own
   map: `{ "type": "Circle", "radius": 1.0 }`, read with `ConfigReader.taggedBy`.
-- **Tags.** A variant's tag is its class name, or the `discriminator:` given in a `@ConfigSchema` on the variant or one
-  of its constructors. Two variants can't share a tag.
+- **Tags.** A variant's tag is its class name, renamed by the union's `rename:`, or the `discriminator:` given in a
+  `@ConfigSchema` on the variant or one of its constructors. Two variants can't share a tag.
 - **Variant readers.** Each variant is read by its unnamed reader in scope, the way a field of its type would be: a
   hand-written reader, a schema, `ByName` for an enum, or another union for an annotated sealed variant. With none, a
   private `_$VariantReader` is generated from the constructor a class-level `@ConfigSchema` would use, and `@ConfigKey`
@@ -149,6 +152,44 @@ final ConfigReader<Shape> $ShapeReader = ConfigReader.tagged({
   tag's key.
 - `@ConfigSchema` on a factory of a sealed class makes that factory the class's builder, as for any other class; only
   a class-level annotation makes a union.
+
+### Renames
+
+`@ConfigSchema(rename: mapper)` turns the names config uses by default into the ones it's written with: a schema's
+parameter names, an enum's value names, and a union's variant class names. Without it, config uses the Dart names.
+
+```dart
+@ConfigSchema(rename: KeyMapper.kebab)
+enum Theme { darkMode, @ConfigKey('hc') highContrast }
+
+@ConfigSchema(rename: KeyMapper.snake)
+class Site(final String siteName, @ConfigKey('LOG') final Level logLevel);
+```
+
+generates:
+
+```dart
+final ConfigReader<Theme> $ThemeReader = ConfigReader.choice(ConfigReader.string, {'dark-mode': Theme.darkMode, 'hc': Theme.highContrast});
+// in $SiteReader:
+final $siteName = cursor.at('site_name').read(ConfigReader.string);
+final $logLevel = cursor.at('LOG').read($LevelReader);
+```
+
+- **Mappers.** A `KeyMapper` is a const object: a built-in (`camel`, `pascal`, `snake`, `kebab`, `screamingSnake`,
+  `upper`, `lower`), `KeyMapper.of(f)` for any top-level or static `String Function(String)`, or
+  `KeyMapper.chain([...])` of several in turn. An annotation needs `chain`, since `then` is a method call and so isn't
+  const.
+- **When they run.** Built-in steps are applied while generating, up to the first `of` step, so a chain of built-ins
+  gives literal names. The generated code calls the rest:
+  `KeyMapper.chain([ KeyMapper.snake, KeyMapper.of(trimmed) ])` gives `cursor.at(trimmed('site_name'))`, and a
+  built-in after an `of` step is called as `KeyMapper.upper(...)`.
+- **Explicit names win.** A key from `@ConfigKey`, on a parameter or an enum value, and a `discriminator:` aren't
+  renamed.
+- **No inheritance.** A rule applies only to the declaration it's on: not to the schemas, enums or unions it reads,
+  nor to the `_$VariantReader`s derived for a union, which are shared by every union the variant is in.
+- **Clashes.** Two names known while generating can't be the same: parameters' keys, enum values' names and union
+  tags. Names a custom function computes are checked when the reader is first used, by zada_config's `$distinctKeys`,
+  which builds the enum's or union's map; parameters' computed keys aren't checked.
 
 ## Models
 
@@ -186,7 +227,8 @@ A `Ref` is how generated code refers to a declaration:
 
 ### `Schema`
 
-A builder to generate from: `builder`, the `type` it builds, `nullable` and `name`.
+A builder to generate from: `builder`, the `type` it builds, `nullable`, `name`, and the `rename` for its parameters'
+keys.
 
 - `readerName` is `$TypeReader`, or `$TypeReader$name` for a named schema.
 - `invocation` is how the generated code calls the builder:
@@ -204,8 +246,8 @@ A builder to generate from: `builder`, the `type` it builds, `nullable` and `nam
 
 - `reader` is the `Reader` that the generated reader will be. It's added to the library's readers, so schemas can use
   each other, both within a library and across imports.
-- A `derived` schema reads a union's variant that has no reader of its own. It has no annotation, and its `readerName`
-  is the private `_$TypeReader`.
+- A `synthetic` schema reads a union's variant that has no reader of its own. It has no annotation, and its
+  `readerName` is the private `_$TypeReader`.
 
 ### `Union`
 
@@ -215,8 +257,20 @@ default reader for its type.
 
 ### `EnumSchema`
 
-An enum `element` and its `name`. Its `readerName` and `reader` work like a `Schema`'s, so an annotated enum is read
-by its generated reader rather than by `ByName`, and a `name:` makes it a named reader.
+An enum `element`, its `name`, and its `values`, each with the `ConfigName` it's read by. Its `readerName` and `reader`
+work like a `Schema`'s, so an annotated enum is read by its generated reader rather than by `ByName`, and a `name:`
+makes it a named reader. `renamed` says whether it has `rename:` or a `@ConfigKey` on any value.
+
+### `Rename` and `ConfigName`
+
+A `Rename` is what `@ConfigSchema(rename:)` gives: its `KeyMapper` constant, with chains flattened into `steps`. Each
+step is a `BuiltInStep`, holding the built-in mapper and its constant's name, or a `CustomStep`, holding the `Ref` of
+the function `KeyMapper.of` wraps. `Rename.of` reads them from the constant, and recognises a built-in
+by its function's name in `package:zada_config/src/key_mapper.dart`.
+
+A `ConfigName` is a name config uses. `ConfigName.of(name, rename)` applies the built-in steps up to the first custom
+one, giving a `LiteralName` when that's all of them, and otherwise a `RenamedName` whose `expression` calls the rest
+in turn. `literal` is the name when it's known while generating, which is what clash checks compare.
 
 ### `LibraryReaders`
 
@@ -261,7 +315,9 @@ How a value is read, as a tree of readers and declarations rather than text. `re
     `_declareConstructor` and `_declareFunction`;
   - sealed classes become unions, through `_declareUnion`. It finds the direct subtypes with `_subtypesOf`, tags each
     with `_discriminatorsOf`, and rejects unreadable variants and repeated or shared tags;
-  - enums become `EnumSchema`s, through `_declareEnum`, which rejects generic enums;
+  - enums become `EnumSchema`s, through `_declareEnum`, which names each value and rejects generic enums and values
+    sharing a name;
+  - `rename:` is parsed by `Rename.of`, and rejected on hand-written readers;
   - `discriminatorKey:` anywhere but a sealed class, and `discriminator:` anywhere but a variant (`_isVariant`) or its
     constructors, are rejected;
   - setters, instance members of extensions, generic classes and their constructors, and generic functions are
@@ -277,7 +333,8 @@ How a value is read, as a tree of readers and declarations rather than text. `re
 - `classConstructor` picks the constructor for a class-level annotation, and for a derived variant reader: primary
   first, then unnamed, then the only callable constructor.
 - The final checks cover:
-  - `@ConfigKey` placement, which includes the constructors `classConstructor` picks for unions' variants;
+  - `@ConfigKey` placement, which includes the constructors `classConstructor` picks for unions' variants, and the
+    values of `@ConfigSchema` enums, where it can give only a key;
   - reader names, which are unique per library regardless of type;
   - one unnamed reader per type and nullability among the readers that aren't instance members, and separately among
     each class's instance readers, which shadow the others;
@@ -355,17 +412,23 @@ How a value is read, as a tree of readers and declarations rather than text. `re
   1. the reader's own parts: `ConfigReader`, and `Success` for a schema without fields;
   2. the reader's declared type, the builder's return type written with `typeSource`;
   3. unresolved fields, explained by `_Diagnosis`;
-  4. invalid defaults, from `_Field.problem`;
-  5. names that need an import. Each field is written with its own `Allocator`, so the problem is reported against
+  4. parameters reading the same key, among the keys known while generating;
+  5. invalid defaults, from `_Field.problem`;
+  6. names that need an import. Each field is written with its own `Allocator`, so the problem is reported against
      its field, e.g. `mode (Mode): Mode (package:a/modes.dart) needs an import here`.
 
   `_failAll` reports a check's problems under one header that counts them.
+- `_keyed` writes a union's or enum's map of names: a map literal when every name is a literal, and otherwise
+  `$distinctKeys([...])`, a helper zada_config exports for generated code, which checks the names a custom rename
+  computes. Each of its entries is
+  `(label, name, value)`, labelled with the variant's or value's own name, so the error names every shared key and
+  what shares it: `keys must be distinct: 'a' (alpha, apple), 'b' (bravo, beta)`.
 - `_generateUnion` checks one union's `Tagged`, then writes `ConfigReader.tagged({...})` or
   `ConfigReader.taggedBy(key, {...})`, with each variant's tag and reader:
   1. unresolved variants, explained by `_Diagnosis`; a derived variant's own fields were checked by `_generate`;
   2. for a union tagged by a field, variants that can't be read beside the tag, from `_besideTag`. `_local` looks
      through a reader generated in this library to the schema, union or enum behind it, so their parameters and
-     tagging can be checked;
+     tagging can be checked. A key a custom rename computes isn't known, so it isn't compared with the tag;
   3. names that need an import.
 - `_Diagnosis` walks an unresolved `Derivation` down to its leaf, and turns it into a message with a hint:
   - for `UnknownName`, whether the name exists elsewhere and needs importing;
@@ -376,7 +439,7 @@ How a value is read, as a tree of readers and declarations rather than text. `re
   - for `Unbuildable`, its reason.
 - `_Field` generates one `Field`, adding its `@ConfigKey(defaultValue:)` expression, which needs the AST:
   - `local` is the `$name` variable;
-  - `readExpression` is `cursor.at(key).read(reader + combinator)`. The combinator follows Dart's parameter rules:
+  - `readExpression` is `cursor.at(key).read(reader + combinator)`, where `key` is the `ConfigName`'s expression. The combinator follows Dart's parameter rules:
 
     | parameter | combinator |
     |---|---|

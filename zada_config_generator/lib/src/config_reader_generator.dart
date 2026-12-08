@@ -4,6 +4,7 @@ import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:analyzer/dart/element/type_system.dart';
 import 'package:build/build.dart';
+import 'package:collection/collection.dart';
 import 'package:source_gen/source_gen.dart';
 import 'package:zada_config/zada_config.dart';
 
@@ -11,6 +12,7 @@ import 'derivation.dart';
 import 'library_readers.dart';
 import 'names.dart';
 import 'reader_scope.dart';
+import 'renames.dart';
 
 final class const ConfigReaderGenerator() extends Generator {
   @override
@@ -24,19 +26,19 @@ final class const ConfigReaderGenerator() extends Generator {
   }
 
   /// Every schema's reader: a top-level variable, or a getter in its class's extension for an instance method. Then
-  /// the private readers derived for unions' variants, the unions' readers, and the enums' readers.
+  /// the private readers of synthetic schemas for unions' variants, the unions' readers, and the enums' readers.
   ///
   /// Instance members are called through an explicit `this`, since a bare name in an extension finds top-level
   /// declarations before the members of the class it extends.
   static Future<String> _generateAll(LibraryReaders readers, Deriver deriver, BuildStep buildStep) async {
     final unions = [ for (final union in readers.unions) deriver.union(union) ];
-    final derived = {
+    final synthetic = {
       for (final Tagged(:variants) in unions)
         for (final (_, derivation) in variants)
           if (derivation case final Build build) build.schema.type.element: build,
     };
     final byReceiver = <InterfaceElement?, List<Build>>{};
-    for (final build in [ for (final schema in readers.schemas) deriver.schema(schema), ...derived.values ]) {
+    for (final build in [ for (final schema in readers.schemas) deriver.schema(schema), ...synthetic.values ]) {
       (byReceiver[build.schema.receiver] ??= []).add(build);
     }
     return [
@@ -55,11 +57,15 @@ final class const ConfigReaderGenerator() extends Generator {
     ].join('\n\n');
   }
 
-  /// Writes [schema]'s reader, which reads its enum by name.
+  /// Writes [schema]'s reader: a choice between the names config uses when it's renamed, and otherwise
+  /// `ConfigReader.byName`.
   static String _generateEnum(EnumSchema schema, Deriver deriver) {
     final element = schema.element;
     final allocator = Allocator(deriver.scope.names);
-    final read = _enumByName(element).expression(allocator);
+    final read = switch (schema.renamed) {
+      true => _enumChoice(schema, allocator),
+      false => _enumByName(element).expression(allocator),
+    };
     if (allocator.unnamed.isNotEmpty) {
       _fail(element, '${element.displayName}: ${needsImport(allocator.unnamed)}');
     }
@@ -67,6 +73,16 @@ final class const ConfigReaderGenerator() extends Generator {
   }
 
   static ByName _enumByName(EnumElement element) => ByName(element, element.thisType);
+
+  /// `ConfigReader.choice` between the names [schema]'s values are read by.
+  static String _enumChoice(EnumSchema schema, Allocator allocator) {
+    final reference = allocator.staticReference(schema.element, schema.element.thisType);
+    final configReader = allocator.configReader;
+    final choices = _keyed([
+      for (final (value, name) in schema.values) (value.displayName, name, '$reference.${value.displayName}'),
+    ], allocator);
+    return '$configReader.choice($configReader.string, $choices)';
+  }
 
   /// Checks [tagged] and writes its union's reader, which reads each variant with its derivation; a derived variant's
   /// own reader is checked when it's written.
@@ -97,24 +113,35 @@ final class const ConfigReaderGenerator() extends Generator {
 
     final allocator = Allocator(deriver.scope.names);
     final configReader = allocator.configReader;
-    final cases = [
-      for (final (variant, derivation) in variants) "  '${_escape(variant.tag)}': ${derivation.expression(allocator)},",
-    ];
+    final cases = _keyed([
+      for (final (variant, derivation) in variants)
+        (variant.element.displayName, variant.tag, derivation.expression(allocator)),
+    ], allocator);
     if (allocator.unnamed.isNotEmpty) {
       _fail(element, '$label: ${needsImport(allocator.unnamed)}');
     }
 
     final call = switch (union.discriminatorKey) {
       null => 'tagged(',
-      final key => "taggedBy('${_escape(key)}', ",
+      final key => "taggedBy('${escapeString(key)}', ",
     };
-    return [
-      'final $configReader<$label> ${union.readerName} = $configReader.$call{',
-      ...cases,
-      '});',
-      '',
-    ].join('\n');
+    return 'final $configReader<$label> ${union.readerName} = $configReader.$call$cases);\n';
   }
+
+  /// A map of [entries], each a label for messages, a name and a value: written as a literal when every name is, and
+  /// otherwise built by `$distinctKeys`, which checks the names computed when the code runs.
+  static String _keyed(List<(String, ConfigName, String)> entries, Allocator allocator) => switch (entries) {
+    _ when entries.every((entry) => entry.$2.literal != null) => [
+      '{',
+      for (final (_, name, value) in entries) '  ${name.expression(allocator)}: $value,',
+      '}',
+    ].join('\n'),
+    _ => [
+      '${allocator.name(zadaConfig(r'$distinctKeys'))}([',
+      for (final (label, name, value) in entries) "  ('${escapeString(label)}', ${name.expression(allocator)}, $value),",
+      '])',
+    ].join('\n'),
+  };
 
   /// [derivation], or for a reader generated in [library], the derivation of the schema, union or enum it's generated
   /// for.
@@ -133,7 +160,7 @@ final class const ConfigReaderGenerator() extends Generator {
   /// Why a variant read by [derivation] can't read the map that holds its union's tag, [key]; `null` when it can.
   static String? _besideTag(Derivation derivation, String key) => switch (derivation) {
     ByName() => 'an enum is read from a name, not from a map',
-    Build(:final fields) => switch (fields.where((field) => field.options.key == key)) {
+    Build(:final fields) => switch (fields.where((field) => field.options.key.literal == key)) {
       Iterable(isEmpty: true) => null,
       final clashing => "parameter ${clashing.first.parameter.displayName} reads '$key' too; give it another key",
     },
@@ -197,6 +224,11 @@ final class const ConfigReaderGenerator() extends Generator {
         for (final field in unresolved) '${field.subject}: ${diagnosis.reason(field.target, field.derivation)}',
       ]);
     }
+
+    _failAll(schema.builder, schema.label, 'key', 'is read by more than one parameter', 'are read by more than one parameter', [
+      for (final MapEntry(:key, :value) in build.fields.groupListsBy((field) => field.options.key.literal).entries)
+        if (key != null && value.length > 1) "'$key': ${value.map((field) => field.parameter.displayName).join(', ')}",
+    ]);
 
     final fields = [ for (final field in build.fields) _Field(field, await _configDefault(field.parameter, buildStep)) ];
     _failAll(schema.builder, schema.label, 'parameter', 'has an invalid default', 'have an invalid default', [
@@ -340,7 +372,7 @@ final class const _Field(final Field field, final Expression? configDefault) {
   ConfigFallbackBehavior? get _useDefault => field.options.useDefault;
 
   String readExpression(Allocator allocator) =>
-      "cursor.at('${_escape(field.options.key)}').read(${field.derivation.expression(allocator)}${_combinator(allocator)})";
+      'cursor.at(${field.options.key.expression(allocator)}).read(${field.derivation.expression(allocator)}${_combinator(allocator)})';
 
   /// Why this field's default can't be generated, or `null` when it can.
   String? problem(TypeSystem typeSystem) => switch ((_useDefault, configDefault, _defaultCode)) {
@@ -390,6 +422,3 @@ final class const _Field(final Field field, final Expression? configDefault) {
     false => local,
   };
 }
-
-/// [key] escaped for a single-quoted string literal.
-String _escape(String key) => key.replaceAll(r'\', r'\\').replaceAll("'", r"\'").replaceAll(r'$', r'\$');
