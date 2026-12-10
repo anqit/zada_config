@@ -113,6 +113,8 @@ final class const ConfigReader<A>._(final ConfigResult<A> Function(ConfigCursor)
   static final ConfigReader<bool> boolean = configBool.value;
   static final ConfigReader<Null> nullReader = configNull.map((_) => null);
   static final ConfigReader<Uri> uri = string.map(Uri.parse);
+  /// A string decoded as JSON; a string that isn't JSON fails.
+  static final ConfigReader<dynamic> json = string.json;
 
   static ConfigReader<Map<K, V>> mapFields<K, V>(ConfigResult<(K, V)> Function(String, ConfigCursor) f) =>
       fieldCursors.mapResult((fs) =>
@@ -225,6 +227,11 @@ extension ConfigReaderNullableDefaultExtensions<A extends Object> on ConfigReade
 
 extension ConfigScalarExtensions<T extends Object> on ConfigReader<ConfigScalar<T>> {
   ConfigReader<T> get value => map((cs) => cs.value);
+}
+
+extension ConfigStringReaderExtensions on ConfigReader<String> {
+  /// The string this reads, decoded as JSON; a string that isn't JSON fails.
+  ConfigReader<dynamic> get json => map(jsonDecode);
 }
 
 mixin _CursorNavigation {
