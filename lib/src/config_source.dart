@@ -38,6 +38,17 @@ sealed class const ConfigSource(final String type, [ final String? label ]) {
 
   static ConfigSource fromMap(Map<String, dynamic> map, [ String? label ]) =>
       _MapConfigSource(map, label);
+
+  /// The variables of [environment] named by [bindings], each bound to its dotted config path, like
+  /// `{ 'server.port': 'PORT' }`. A variable that isn't set is left out, so an earlier layer keeps its value. A value
+  /// is parsed as JSON, so `8080` is a number, `true` a bool and `"8080"` (with quotes) a string; text that isn't
+  /// JSON, like `example.com`, stays a string. Pass `Platform.environment` from `dart:io`, or any map, such as one
+  /// built from compile-time defines.
+  static ConfigSource fromEnvironment(
+    Map<String, String> environment,
+    Map<String, String> bindings, [
+    String? label,
+  ]) => _EnvironmentSource(environment, bindings, label);
 }
 
 /// Extend to supply config as decoded data: a `Map<String, …>`, `List`, `String`, `num`, `bool` or `null`.
@@ -158,4 +169,33 @@ final class const _MapConfigSource(final Map<String, dynamic> _raw, [ String? la
 
   @override
   Object? loadRaw() => _raw;
+}
+
+/// The variables of [_environment] named by [_bindings], by config path; each value's origin is its variable.
+final class const _EnvironmentSource(
+  final Map<String, String> _environment,
+  final Map<String, String> _bindings, [
+  String? label,
+]) extends ConfigSource {
+  this : super('environment', label);
+
+  @override
+  Future<ConfigResult<Config?>> _load() async {
+    final root = ConfigOrigin._root(this);
+    return ConfigResult.sequence([
+      for (final MapEntry(key: path, value: variable) in _bindings.entries)
+        if (_environment[variable] case final value?)
+          Config._from(root._atRaw(variable), _parsed(value), const ConfigPath.empty().at(path)).map((leaf) =>
+              path.split('.').reversed.fold(leaf, (child, key) => ConfigMap._raw(origins: [ root ], children: { key: child }))),
+    ]).map((configs) => configs.fold<Config?>(null, Config._merge));
+  }
+
+  /// [text] parsed as a JSON value, or else kept as a string.
+  static Object? _parsed(String text) {
+    try {
+      return jsonDecode(text);
+    } on FormatException {
+      return text;
+    }
+  }
 }
