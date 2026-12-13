@@ -1,6 +1,6 @@
 part of 'config.dart';
 
-sealed class const ConfigFailure() { }
+sealed class const ConfigFailure();
 
 final class const MissingFailure(final ConfigOrigin origin, final ConfigMissingException error) extends ConfigFailure {
   @override

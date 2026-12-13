@@ -160,6 +160,7 @@ final class const ConfigScalar<T extends Object>._({
 }) extends Config {
   static const String _stringName = 'string';
   static const String _intName = 'int';
+  static const String _doubleName = 'double';
   static const String _numName = 'num';
   static const String _boolName = 'bool';
 
@@ -246,6 +247,7 @@ final class const ConfigOrigin._(final ConfigSource source, final ConfigPath tra
 
 final class const ConfigPath._(final IList<_ConfigSegment> _segments) {
   const ConfigPath.empty() : this._(const IListConst([]));
+
   ConfigPath._of(_ConfigSegment segment) : this._(IList([ segment ]));
 
   ConfigPath at(String keys) => ConfigPath._(_segments.addAll(_ConfigSegment._parse(keys)));
