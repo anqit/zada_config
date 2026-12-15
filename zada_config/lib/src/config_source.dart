@@ -39,6 +39,14 @@ sealed class const ConfigSource(final String type, [ final String? label ]) {
   static ConfigSource fromMap(Map<String, dynamic> map, [ String? label ]) =>
       _MapConfigSource(map, label);
 
+  /// The JSON file at [path], read each time the source is loaded.
+  ///
+  /// A file that doesn't exist has no content, so [optional] skips it and a required one fails with a
+  /// [MissingFailure]. A file that can't be read fails with a [LoadFailure], and one that isn't valid JSON with a
+  /// [JsonDecodeFailure]. Files are read with `dart:io`, so on the web every file fails with a [LoadFailure].
+  static ConfigSource fromJsonFile(String path, [ String? label ]) =>
+      _JsonFileConfigSource(path, label);
+
   /// The variables of [environment] named by [bindings], each bound to its dotted config path, like
   /// `{ 'server.port': 'PORT' }`. A variable that isn't set is left out, so an earlier layer keeps its value. A value
   /// is parsed as JSON, so `8080` is a number, `true` a bool and `"8080"` (with quotes) a string; text that isn't
@@ -169,6 +177,13 @@ final class const _MapConfigSource(final Map<String, dynamic> _raw, [ String? la
 
   @override
   Object? loadRaw() => _raw;
+}
+
+final class const _JsonFileConfigSource(final String _path, [ String? label ]) extends JsonTextConfigSource {
+  this : super('json file', label ?? _path);
+
+  @override
+  Future<String> loadJson() => readFile(_path);
 }
 
 /// The variables of [_environment] named by [_bindings], by config path; each value's origin is its variable.

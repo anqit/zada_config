@@ -5,6 +5,8 @@ import 'package:collection/collection.dart';
 import 'package:fast_immutable_collections/fast_immutable_collections.dart';
 import 'package:zadart/zadart.dart';
 
+import 'file_stub.dart' if (dart.library.io) 'file_io.dart';
+
 part 'config_error.dart';
 part 'config_reader.dart';
 part 'config_result.dart';

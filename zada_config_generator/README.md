@@ -1,5 +1,14 @@
 # zada_config_generator
 
+The code generator for [zada_config](https://pub.dev/packages/zada_config). It writes `ConfigReader`s for classes,
+enums and sealed classes marked with `@ConfigReadable()`. To use it, add it and `build_runner` to your
+`dev_dependencies` and run `dart run build_runner build`. The
+[zada_config README](https://pub.dev/packages/zada_config) shows how.
+
+The rest of this page describes how the generator works, for anyone working on it.
+
+## Overview
+
 Generates `ConfigReader`s for `@ConfigReadable` builders: constructors, top-level functions, static methods and instance
 methods; for sealed classes, read as unions of their subtypes; and for enums, read by name.
 
